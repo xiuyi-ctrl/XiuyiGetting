@@ -12,3 +12,4 @@ android-screen.png
 local.properties
 *.keystore
 *.jks
+design/**/*.log
