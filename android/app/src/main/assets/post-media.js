@@ -10,6 +10,7 @@
     const videos = [];
     const liveVideos = [];
     let awaitingLive = false;
+    let xhsNote = null;
     const secureUrls = values => [...new Set(values.filter(value => typeof value === 'string')
         .map(value => value.startsWith('//') ? 'https:' + value : value.replace(/^http:/, 'https:'))
         .filter(value => value.startsWith('https://')))];
@@ -19,21 +20,50 @@
     };
     const addVideo = variants => videos.push(...secureUrls(variants));
 
+    const streamUrls = stream => {
+        const urls = [];
+        const push = s => { if (s) urls.push(...secureUrls([s.masterUrl, s.src, s.url, ...(s.backupUrls || [])])); };
+        if (stream) for (const key of ['h264', 'h265', 'av1']) {
+            const codec = stream[key];
+            if (Array.isArray(codec)) codec.forEach(push);
+            else if (codec && typeof codec === 'object') push(codec);
+        }
+        return urls;
+    };
+    // 实况图的视频流字段名各版本不一，深度遍历整张图片对象，凡是视频流地址都收进来。
+    const deepVideoUrls = root => {
+        const found = [];
+        const seen = new WeakSet();
+        const walk = value => {
+            if (!value || typeof value !== 'object' || seen.has(value)) return;
+            seen.add(value);
+            if (value.h264 || value.h265 || value.av1) found.push(...streamUrls(value));
+            if (typeof value.masterUrl === 'string') found.push(...secureUrls([value.masterUrl, ...(value.backupUrls || [])]));
+            for (const child of Object.values(value)) {
+                if (typeof child === 'string') {
+                    if (/sns-video/i.test(child) || /\.mp4(\?|$)/i.test(child)) found.push(...secureUrls([child]));
+                } else if (child && typeof child === 'object') walk(child);
+            }
+        };
+        walk(root);
+        return [...new Set(found)];
+    };
     if (xhs) {
         const entry = window.__INITIAL_STATE__?.note?.noteDetailMap?.[id];
         const note = entry?.note;
-        const streams = note?.video?.media?.stream;
-        if (streams) {
-            for (const stream of [...(streams.h264 || []), ...(streams.h265 || []), ...(streams.av1 || [])]) {
-                addVideo([stream.masterUrl, ...(stream.backupUrls || [])]);
-            }
-        }
+        xhsNote = note;
+        addVideo(streamUrls(note?.video?.media?.stream));
+        if (!videos.length) addVideo(deepVideoUrls(note?.video));
         if (note?.type !== 'video' && note?.video == null) {
             for (const image of note?.imageList || []) {
                 addImage([image.urlDefault, ...(image.infoList || []).map(info => info.url), image.url, image.urlPre]);
+                // 实况图（Live）：静态封面之外还有一段视频流，单独收进 liveVideos 才能提取到动图。
+                const clip = deepVideoUrls(image);
+                if (clip.length) liveVideos.push(clip);
+                else if (image?.livePhoto || image?.live_photo_type || image?.livePhotoType || image?.stream) awaitingLive = true;
             }
         }
-        if (!images.length && !videos.length) {
+        if (!images.length && !videos.length && !liveVideos.length) {
             const video = document.querySelector('#noteContainer video');
             addVideo([video?.currentSrc, video?.src]);
         }
@@ -115,6 +145,10 @@
         addVideo(['og:video:secure_url', 'og:video:url', 'og:video'].map(property =>
             document.querySelector('meta[property="' + property + '"]')?.content));
     }
+    let xhsDebug = '';
+    if (xhs && xhsNote) {
+        try { xhsDebug = JSON.stringify({ type: xhsNote.type, imageList: xhsNote.imageList || [] }); } catch (_) { }
+    }
     return { id, title: (document.title || '').replace(/\s*-\s*(?:抖音|小红书)\s*$/, ''),
-        images, videos: secureUrls(videos), liveVideos, awaitingLive };
+        images, videos: secureUrls(videos), liveVideos, awaitingLive, xhsDebug };
 })();

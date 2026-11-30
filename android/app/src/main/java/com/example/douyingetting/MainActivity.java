@@ -90,6 +90,8 @@ public class MainActivity extends Activity {
     private final ArrayList<ScanRecord> records = new ArrayList<>();
     private final BatchExtraction batch = new BatchExtraction();
     private BatchExtraction.Task batchTask;
+    // 队列任务打开读取页时实际落进输入框的链接，用来把扫描出来的记录认领回这条任务
+    private String batchOpenedLink = "";
     private boolean showingBatch;
     private boolean previewingBatchRecord;
     private TextView batchSummary;
@@ -136,6 +138,7 @@ public class MainActivity extends Activity {
     private boolean wechatImportBusy;
     private String wechatPairing = "";
     private boolean recordTransferBusy;
+    private int mergeRetryCount;
     private int backupScope = 2; // 0 records, 1 favorites, 2 both
     private String backupGroup;
     private boolean backupEncrypted;
@@ -214,6 +217,7 @@ public class MainActivity extends Activity {
     private Button readerSelectAll;
     private Button saveButton;
     private Button shareSelectedButton;
+    private Button favoriteSelectedButton;
     private TextView allFilter;
     private TextView gifFilter;
     private TextView imageFilter;
@@ -484,6 +488,7 @@ public class MainActivity extends Activity {
         batch.restore(getPreferences(MODE_PRIVATE).getString("extraction_queue", "[]"));
         showHome();
         updateSystemBars();
+        stripHandler.postDelayed(this::drainPendingMerges, 1200);
         if (getLastNonConfigurationInstance() instanceof PendingRecordDeletion[]) {
             for (PendingRecordDeletion deletion : (PendingRecordDeletion[]) getLastNonConfigurationInstance()) {
                 trackRecordDeletion(deletion);
@@ -656,8 +661,12 @@ public class MainActivity extends Activity {
             resetPages();
             selectMode(platform == 1);
             input.setText(link);
-            if (comments) openLink();
-            else startWorkExtraction();
+            if (comments) {
+                openLink();
+                batchOpenedLink = activeLink == null ? link : activeLink;
+            } else {
+                startWorkExtraction();
+            }
         }
     }
 
@@ -790,6 +799,9 @@ public class MainActivity extends Activity {
         root.setFocusableInTouchMode(true);
         root.requestFocus();
         presentSecondary(root);
+        if (batchTask == null && batch.next() == null) root.post(() -> {
+            if (showingBatch && !recordTransferBusy) finishMergedBatch();
+        });
         if (notice != null) root.post(() -> { if (showingBatch && root.isShown()) showTopNotice(notice); });
     }
 
@@ -810,6 +822,19 @@ public class MainActivity extends Activity {
             batchRows.addView(empty, batchRowParams());
         }
         for (BatchExtraction.Task task : batch.tasks) addBatchRow(batchRows, task);
+        HashSet<String> shownMerged = new HashSet<>();
+        for (BatchExtraction.Task task : batch.tasks) {
+            if (task.mergeGroup.isEmpty() || !shownMerged.add(task.mergeGroup)) continue;
+            for (ScanRecord record : records) {
+                if (!task.mergeGroup.equals(record.mergeBatch)) continue;
+                addMenuCard(batchRows, R.drawable.blue_history, "查看汇总记录",
+                        BatchExtraction.PLATFORMS[recordPlatform(record)] + " · " + record.items.size() + " 项素材", v -> {
+                            previewingBatchRecord = true;
+                            showRecord(record);
+                        });
+                break;
+            }
+        }
         batchFooter.removeAllViews();
         BatchExtraction.Task next = batch.next();
         if (next != null) {
@@ -817,10 +842,16 @@ public class MainActivity extends Activity {
                     true, false, v -> startBatch());
             batchFooter.addView(start, new LinearLayout.LayoutParams(-1, dp(46)));
         } else if (!batch.tasks.isEmpty()) {
-            if (batch.tasks.stream().anyMatch(task -> !task.mergeGroup.isEmpty()
-                    && records.stream().noneMatch(record -> task.mergeGroup.equals(record.mergeBatch)))) {
+            if (!pendingMergeGroups().isEmpty()) {
                 batchFooter.addView(dialogButton("汇总已完成记录", true, false, v -> startBatch()),
                         new LinearLayout.LayoutParams(-1, dp(46)));
+            } else {
+                int loose = looseQueueRecords().size();
+                if (loose >= 2) {
+                    batchFooter.addView(dialogButton("合并已完成的 " + loose + " 条", true, false,
+                            v -> mergeLooseQueueRecords()),
+                            new LinearLayout.LayoutParams(-1, dp(46)));
+                }
             }
             batchFooter.addView(dialogButton("清空队列", false, false, v -> {
                 batch.tasks.clear();
@@ -961,6 +992,13 @@ public class MainActivity extends Activity {
         if (!task.recordId.isEmpty()) {
             for (ScanRecord record : records) if (task.recordId.equals(record.id)) return record;
         }
+        // 有的任务在扫描开始时没来得及回填 recordId（例如在网页里手动点扫描、或进度被中断），
+        // 退回到按链接找记录，否则这一组永远凑不够两条，合并就不会发生。
+        for (ScanRecord record : records) {
+            if (!record.mergeBatch.isEmpty() || !sameWorkLink(record.link, task.link)) continue;
+            if (recordPlatform(record) != task.platform) continue;
+            return record;
+        }
         return null;
     }
 
@@ -973,7 +1011,7 @@ public class MainActivity extends Activity {
     }
 
     private void startBatch() {
-        if (batchTask != null || !canStartBatch()) return;
+        if (batchTask != null) return;
         if (recordTransferBusy) return;
         BatchExtraction.Task task = batch.next();
         if (task == null) {
@@ -981,6 +1019,7 @@ public class MainActivity extends Activity {
             showBatch("队列处理完毕");
             return;
         }
+        if (!canStartBatch()) return;
         ScanRecord record = batchRecord(task);
         batchTask = task;
         if (task.comments && record != null && record.complete) {
@@ -1000,11 +1039,37 @@ public class MainActivity extends Activity {
     }
 
     private void batchCommentRecord(ScanRecord record) {
-        if (batchTask == null || !batchTask.comments || !batchTask.link.equals(record.link)) return;
+        if (batchTask == null || !batchTask.comments || record == null) return;
+        // 链接比 id 更可靠：同一个任务重扫一次就会生成新记录，旧 recordId 会一直把任务卡住。
+        if (!record.id.equals(batchTask.recordId) && !batchTaskRecordMatches(record)) return;
         batchTask.state = BatchExtraction.State.RUNNING;
         batchTask.detail = "";
         batchTask.recordId = record.id;
         saveBatch();
+    }
+
+    // 队列里的链接和扫描记录里的链接可能只差写法（http/https、www、尾斜杠、分享参数），
+    // 直接比字符串会让任务认领不到记录，最后永远凑不齐合并分组。
+    private boolean batchTaskRecordMatches(ScanRecord record) {
+        if (batchTask == null) return false;
+        if (recordPlatform(record) != batchTask.platform) return false;
+        return sameWorkLink(batchTask.link, record.link) || sameWorkLink(batchOpenedLink, record.link);
+    }
+
+    private static boolean sameWorkLink(String a, String b) {
+        return a != null && b != null && !a.isEmpty() && !b.isEmpty() && workLinkKey(a).equals(workLinkKey(b));
+    }
+
+    private static String workLinkKey(String link) {
+        String key = link.trim();
+        int fragment = key.indexOf('#');
+        if (fragment >= 0) key = key.substring(0, fragment);
+        int query = key.indexOf('?');
+        if (query >= 0) key = key.substring(0, query);
+        key = key.replaceFirst("(?i)^http://", "https://");
+        key = key.replaceFirst("(?i)^https://www\\.", "https://");
+        while (key.endsWith("/")) key = key.substring(0, key.length() - 1);
+        return key.toLowerCase(Locale.ROOT);
     }
 
     private void batchNeedsAction(String detail) {
@@ -1030,8 +1095,59 @@ public class MainActivity extends Activity {
         worker.execute(() -> runOnUiThread(() -> {
             if (isFinishing() || isDestroyed() || batchTask != completed) return;
             batchTask = null;
-            if (showingReader || showingKuaishou || showingBatch) startBatch();
+            if (showingReader || showingKuaishou || showingBatch) {
+                startBatch();
+                return;
+            }
+            if (batch.next() != null) return;
+            if (finalizeMergedBatch() && showingBatch) refreshBatch();
         }));
+    }
+
+    // 队列跑完但用户已经离开批量页时，也要把合并收尾，并把结果摆到用户眼前。
+    private boolean finalizeMergedBatch() {
+        if (recordTransferBusy || batchTask != null) {
+            scheduleMergeRetry();
+            return false;
+        }
+        if (pendingMergeGroups().isEmpty()) {
+            mergeRetryCount = 0;
+            return false;
+        }
+        boolean started = finishMergedBatch(merged -> {
+            mergeRetryCount = 0;
+            if (showingRecords) showRecords();
+            if (showingBatch) refreshBatch();
+        });
+        if (!started) {
+            showTopNotice("汇总记录处理中，稍后可在批量提取中查看");
+            scheduleMergeRetry();
+        }
+        return started;
+    }
+
+    // 合并是异步搬运产物，遇到「上游还在保存 / 另一个搬运占用」时不能一次失败就放弃，
+    // 否则队列看起来跑完了却永远没有汇总记录（用户反馈的就是这个现象）。
+    private void scheduleMergeRetry() {
+        if (mergeRetryCount >= 8) return;
+        mergeRetryCount++;
+        stripHandler.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (recordTransferBusy || batchTask != null) {
+                scheduleMergeRetry();
+                return;
+            }
+            if (batch.next() != null) return;
+            if (pendingMergeGroups().isEmpty()) {
+                mergeRetryCount = 0;
+                return;
+            }
+            finishMergedBatch(merged -> {
+                mergeRetryCount = 0;
+                if (showingRecords) showRecords();
+                if (showingBatch) refreshBatch();
+            });
+        }, 1500);
     }
 
     private boolean returnToBatch() {
@@ -1414,6 +1530,7 @@ public class MainActivity extends Activity {
         if (root == readerRoot) {
             readerRoot.setVisibility(View.VISIBLE);
             if (pageLayer != null) pageLayer.setVisibility(View.GONE);
+            setReaderCovered(false);
         } else {
             showLayerPage(root);
         }
@@ -1435,7 +1552,19 @@ public class MainActivity extends Activity {
         pageLayer.setVisibility(View.VISIBLE);
         pageLayer.bringToFront();
         if (stripHost != null) stripHost.bringToFront();
+        setReaderCovered(true);
         updateScanStrip();
+    }
+
+    // 读取页常驻在 stage 底部（保证扫描用的 WebView 不被回收），被页面层盖住时要从无障碍树里摘掉，
+    // 否则读屏器和 uiautomator 会把隐藏着的读取页内容也读出来。
+    private void setReaderCovered(boolean covered) {
+        if (readerRoot != null) readerRoot.setImportantForAccessibility(covered
+                ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                : View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        if (pageLayer != null) pageLayer.setImportantForAccessibility(covered
+                ? View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     }
 
     private int statusBarHeight() {
@@ -1449,6 +1578,11 @@ public class MainActivity extends Activity {
         stage.addView(readerRoot, new FrameLayout.LayoutParams(-1, -1));
         pageLayer = new FrameLayout(this);
         pageLayer.setBackgroundColor(BG);
+        // 读取页常驻在 stage 底部，页面层必须把落在空白处的点击吃掉，
+        // 否则事件会穿透到下面读取页顶栏的「记录」按钮上（批量提取/微信导入右上角会莫名跳到记录页）。
+        pageLayer.setClickable(true);
+        pageLayer.setFocusable(false);
+        pageLayer.setSoundEffectsEnabled(false);
         stage.addView(pageLayer, new FrameLayout.LayoutParams(-1, -1));
         buildScanStrip();
         setContentView(stage);
@@ -2580,7 +2714,20 @@ public class MainActivity extends Activity {
         recordTransferBusy = false;
         if (isFinishing() || isDestroyed()) return false;
         progress.dismiss();
+        if (batchTask == null) stripHandler.postDelayed(this::drainPendingMerges, 400);
         return true;
+    }
+
+    // 一次搬运结束后，如果队列已经跑完还有没汇总的分组，顺手把它合并掉。
+    private void drainPendingMerges() {
+        if (isFinishing() || isDestroyed()) return;
+        if (recordTransferBusy || batchTask != null || batch.next() != null) return;
+        if (pendingMergeGroups().isEmpty()) return;
+        if (showingBatch) {
+            finishMergedBatch();
+            return;
+        }
+        finalizeMergedBatch();
     }
 
     private HashSet<String> knownRecordIds() {
@@ -4138,7 +4285,10 @@ public class MainActivity extends Activity {
     }
 
     private void chooseRecordsToMerge() {
-        if (recordTransferBusy || !canStartBatch()) return;
+        if (recordTransferBusy) {
+            showTopNotice("正在搬运文件，请稍后再试");
+            return;
+        }
         android.app.Dialog dialog = new android.app.Dialog(this);
         LinearLayout panel = sheetPanel("合并提取记录", "选择同一平台的记录，生成汇总记录并去除重复素材。");
         EditText search = mediaSourceSearch("搜索要合并的记录");
@@ -4180,31 +4330,92 @@ public class MainActivity extends Activity {
         showBottomSheet(dialog, panel);
     }
 
-    private boolean finishMergedBatch() {
+    private java.util.LinkedHashMap<String, ArrayList<ScanRecord>> pendingMergeGroups() {
         java.util.LinkedHashMap<String, ArrayList<ScanRecord>> groups = new java.util.LinkedHashMap<>();
+        HashSet<String> unfinished = new HashSet<>();
         for (BatchExtraction.Task task : batch.tasks) {
             if (task.mergeGroup.isEmpty() || records.stream().anyMatch(record -> task.mergeGroup.equals(record.mergeBatch))) continue;
             ScanRecord source = batchRecord(task);
+            // 任务已经有扫完的记录就不能再算「未完成」，否则一条卡住的任务会永久挡住整组合并。
+            boolean running = task.state == BatchExtraction.State.QUEUED || task.state == BatchExtraction.State.RUNNING
+                    || task.state == BatchExtraction.State.ACTION;
+            if (running && (source == null || !source.complete)) unfinished.add(task.mergeGroup);
             if (source != null) {
                 ArrayList<ScanRecord> group = groups.computeIfAbsent(task.mergeGroup, key -> new ArrayList<>());
                 if (!group.contains(source)) group.add(source);
             }
         }
-        for (java.util.Map.Entry<String, ArrayList<ScanRecord>> group : groups.entrySet()) {
-            if (group.getValue().size() < 2) continue;
-            mergeRecords(group.getValue(), group.getKey(), merged -> startBatch());
-            return true;
+        for (String key : unfinished) groups.remove(key);
+        groups.entrySet().removeIf(entry -> entry.getValue().size() < 2);
+        return groups;
+    }
+
+    // 兜底：勾选合并只对「本次加入」的任务生效，如果用户先加了两条再勾选，
+    // 分组会是空的，队列跑完也不会有汇总记录。这里允许一键把队列里同平台已完成记录合成一条。
+    private ArrayList<ScanRecord> looseQueueRecords() {
+        ArrayList<ScanRecord> picked = new ArrayList<>();
+        for (BatchExtraction.Task task : batch.tasks) {
+            // 这一组已经合并过就不再重复兜底，否则会反复生成同样的汇总记录。
+            if (!task.mergeGroup.isEmpty()
+                    && records.stream().anyMatch(record -> task.mergeGroup.equals(record.mergeBatch))) continue;
+            ScanRecord source = batchRecord(task);
+            if (source == null || !source.complete || !source.mergeBatch.isEmpty()) continue;
+            if (!picked.isEmpty() && recordPlatform(picked.get(0)) != recordPlatform(source)) continue;
+            if (!picked.contains(source)) picked.add(source);
+        }
+        return picked;
+    }
+
+    private void mergeLooseQueueRecords() {
+        ArrayList<ScanRecord> picked = looseQueueRecords();
+        if (picked.size() < 2) return;
+        String groupId = java.util.UUID.randomUUID().toString();
+        for (BatchExtraction.Task task : batch.tasks) {
+            if (picked.contains(batchRecord(task))) task.mergeGroup = groupId;
+        }
+        saveBatch();
+        mergeRecords(picked, groupId, merged -> {
+            if (showingBatch) refreshBatch();
+            showTopNotice("已合并 " + merged.items.size() + " 项素材，可在提取记录查看");
+        });
+    }
+
+    private boolean finishMergedBatch() {
+        return finishMergedBatch(merged -> {
+            if (showingBatch) {
+                refreshBatch();
+                startBatch();
+                return;
+            }
+            if (!pendingMergeGroups().isEmpty()) finalizeMergedBatch();
+        });
+    }
+
+    private boolean finishMergedBatch(java.util.function.Consumer<ScanRecord> after) {
+        if (recordTransferBusy || batchTask != null) return false;
+        for (java.util.Map.Entry<String, ArrayList<ScanRecord>> group : pendingMergeGroups().entrySet()) {
+            return mergeRecords(group.getValue(), group.getKey(), after);
         }
         return false;
     }
 
-    private void mergeRecords(List<ScanRecord> sources, String batchGroup, java.util.function.Consumer<ScanRecord> done) {
+    private boolean mergeRecords(List<ScanRecord> sources, String batchGroup, java.util.function.Consumer<ScanRecord> done) {
         ArrayList<ScanRecord> snapshot = new ArrayList<>(sources);
-        if (recordTransferBusy || !canStartBatch()) return;
-        if (snapshot.size() < 2 || snapshot.stream().anyMatch(record -> !records.contains(record) || record.processingPage
+        if (recordTransferBusy) {
+            return false;
+        }
+        if (snapshot.size() < 2) {
+            showTopNotice("至少要有两条记录才能合并");
+            return false;
+        }
+        if (snapshot.stream().anyMatch(record -> record.processingPage)) {
+            scheduleMergeRetry();
+            return false;
+        }
+        if (snapshot.stream().anyMatch(record -> !records.contains(record)
                 || !isFavoriteSourceLink(record.link) || recordPlatform(record) != recordPlatform(snapshot.get(0)))) {
             showTopNotice("请选择同平台且已停止扫描的记录");
-            return;
+            return false;
         }
         recordTransferBusy = true;
         android.app.Dialog progress = backupProgress("正在合并记录…", "正在复制素材并去除重复项。");
@@ -4246,8 +4457,14 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!finishBackupProgress(progress)) return;
                     records.add(0, merged);
-                    done.accept(merged);
-                    showBottomNotice("已合并 " + snapshot.size() + " 条记录，共 " + merged.items.size() + " 项素材");
+                    mergeRetryCount = 0;
+                    if (showingRecords) showRecords();
+                    if (showingBatch) refreshBatch();
+                    if (done != null) done.accept(merged);
+                    showBottomNotice("已合并 " + snapshot.size() + " 条记录，共 " + merged.items.size() + " 项素材", "查看", () -> {
+                        previewingBatchRecord = showingBatch && batchTask == null;
+                        showRecord(merged);
+                    });
                 });
             } catch (Exception error) {
                 deleteRecordFiles(merged);
@@ -4256,6 +4473,7 @@ public class MainActivity extends Activity {
                 });
             }
         });
+        return true;
     }
 
     private void addRecordCards(LinearLayout page, TextView total, EditText search, int filter) {
@@ -5296,6 +5514,11 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams shareParams = new LinearLayout.LayoutParams(dp(62), dp(40));
         shareParams.rightMargin = dp(8);
         saveBar.addView(shareSelectedButton, saveBar.indexOfChild(saveButton), shareParams);
+        favoriteSelectedButton = shareButton("收藏", v -> favoriteSelectedMedia());
+        readerIcon(favoriteSelectedButton, R.drawable.dialog_heart, 16);
+        LinearLayout.LayoutParams favoriteParams = new LinearLayout.LayoutParams(dp(72), dp(40));
+        favoriteParams.rightMargin = dp(8);
+        saveBar.addView(favoriteSelectedButton, saveBar.indexOfChild(shareSelectedButton), favoriteParams);
         updateResultLabels();
     }
 
@@ -6036,14 +6259,16 @@ public class MainActivity extends Activity {
                     JSONArray liveVideos = data.getJSONArray("liveVideos");
                     if (page.equals(browser.getUrl()) && pageId.equals(data.optString("id"))
                             && (images.length() > 0 || videos.length() > 0 || liveVideos.length() > 0)) {
-                        if (!xhs && images.length() > 0 && (liveVideos.length() == 0 || data.optBoolean("awaitingLive"))
+                        if (images.length() > 0 && (liveVideos.length() == 0 || data.optBoolean("awaitingLive"))
+                                && (!xhs || data.optBoolean("awaitingLive"))
                                 && deadline - android.os.SystemClock.uptimeMillis() > 36000) {
                             waitForWorkMedia(link, xhs, token, deadline);
                             return;
                         }
                         extractWorkButton.setText("正在保存作品…");
                         String title = data.optString("title");
-                        worker.execute(() -> saveWorkMedia(link, token, title, images, videos, liveVideos));
+                        String xhsDebug = data.optString("xhsDebug");
+                        worker.execute(() -> saveWorkMedia(link, token, title, images, videos, liveVideos, xhsDebug));
                         return;
                     }
                 } catch (org.json.JSONException ignored) { }
@@ -6174,7 +6399,7 @@ public class MainActivity extends Activity {
     }
 
     private void saveWorkMedia(String link, int token, String title, JSONArray images, JSONArray videos,
-                               JSONArray liveVideos) {
+                               JSONArray liveVideos, String xhsDebug) {
         String id = UUID.randomUUID().toString();
         ScanRecord record = new ScanRecord(id, link, System.currentTimeMillis(), new File(recordsFolder(), id));
         record.workMedia = true;
@@ -6191,6 +6416,17 @@ public class MainActivity extends Activity {
         record.postTotal = record.postFailures.size();
         boolean stored = downloadPostFailures(record);
         if (!stored) deleteRecordFiles(record);
+        // 小红书只拿到静态图、没识别出实况视频时，落一份原始 imageList 诊断，便于「分享诊断」发回定位字段。
+        File debugFile = null;
+        if (stored && isXhsLink(link) && images.length() > 0 && liveVideos.length() == 0
+                && xhsDebug != null && !xhsDebug.isEmpty()) {
+            try {
+                record.folder.mkdirs();
+                debugFile = new File(record.folder, "xhs-debug.json");
+                java.nio.file.Files.write(debugFile.toPath(), xhsDebug.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (Exception ignored) { debugFile = null; }
+        }
+        final File debug = debugFile;
         runOnUiThread(() -> {
             finishWorkExtraction();
             if (stored) records.add(0, record);
@@ -6203,8 +6439,22 @@ public class MainActivity extends Activity {
             boolean batched = batchWorkMatches(link, token);
             showRecord(record);
             if (batched) finishBatchTask(record);
+            else if (debug != null) showBottomNotice("实况图未识别，已存诊断文件", "分享诊断", () -> shareDebugFile(debug));
             else showBottomNotice(postProgress(record));
         });
+    }
+
+    private void shareDebugFile(File file) {
+        try {
+            Uri uri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".share", file);
+            Intent send = new Intent(Intent.ACTION_SEND).setType("application/json");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.setClipData(ClipData.newRawUri("诊断", uri));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, "分享诊断文件"));
+        } catch (RuntimeException error) {
+            showTopNotice("无法分享诊断文件");
+        }
     }
 
     private Button addPhoneImportButton(LinearLayout content) {
@@ -6742,9 +6992,14 @@ public class MainActivity extends Activity {
         status.setText("已扫描 " + record.scanned + " 条评论（主评论 " + record.mainScanned + "、回复 " + record.replyScanned + "），找到 " + media.size() + " 个不同媒体（扫描完成）");
         browserPanel.setVisibility(View.GONE);
         updateWebToggle();
-        if (batchTask != null && batchTask.comments && record.id.equals(batchTask.recordId)) {
-            finishBatchTask(record);
-            return;
+        if (batchTask != null && batchTask.comments) {
+            // 只要链接能对上就认这条记录：重扫产生的旧 recordId 不能继续挡住任务收尾。
+            if (batchTaskRecordMatches(record) || record.id.equals(batchTask.recordId)) {
+                batchTask.recordId = record.id;
+                saveBatch();
+                finishBatchTask(record);
+                return;
+            }
         }
         showBottomNotice("扫描完成 · 主评论 " + record.mainScanned + " · 回复 " + record.replyScanned
                 + " · 素材 " + media.size());
@@ -7107,9 +7362,14 @@ public class MainActivity extends Activity {
                 + (record.emptyReplyLists > 0 ? "；" + record.emptyReplyLists + " 组回复未返回数据" : ""));
         browserPanel.setVisibility(View.GONE);
         updateWebToggle();
-        if (batchTask != null && batchTask.comments && record.id.equals(batchTask.recordId)) {
-            finishBatchTask(record);
-            return;
+        if (batchTask != null && batchTask.comments) {
+            // 只要链接能对上就认这条记录：重扫产生的旧 recordId 不能继续挡住任务收尾。
+            if (batchTaskRecordMatches(record) || record.id.equals(batchTask.recordId)) {
+                batchTask.recordId = record.id;
+                saveBatch();
+                finishBatchTask(record);
+                return;
+            }
         }
         readerScroll.post(() -> readerScroll.smoothScrollTo(0, resultAnchor.getTop()));
         showBottomNotice("扫描完成 · 主评论 " + record.mainScanned + " · 回复 " + record.replyScanned
@@ -7322,6 +7582,9 @@ public class MainActivity extends Activity {
         shareSelectedButton.setVisibility(selectingMedia ? View.VISIBLE : View.GONE);
         shareSelectedButton.setEnabled(!selectedMedia.isEmpty());
         shareSelectedButton.setAlpha(shareSelectedButton.isEnabled() ? 1f : 0.45f);
+        favoriteSelectedButton.setVisibility(selectingMedia ? View.VISIBLE : View.GONE);
+        favoriteSelectedButton.setEnabled(!selectedMedia.isEmpty());
+        favoriteSelectedButton.setAlpha(favoriteSelectedButton.isEnabled() ? 1f : 0.45f);
         saveSub.setText(media.isEmpty() ? "保存到 下载 / XiuyiGetting"
                 : gifCount + " 个动图 · " + (media.size() - gifCount) + " 张图片");
         emptyResults.setText(media.isEmpty() ? "等待提取素材\n打开作品并扫描评论后，素材会显示在这里" : "当前分类没有结果");
@@ -8819,6 +9082,58 @@ public class MainActivity extends Activity {
                     return;
                 }
                 showBottomNotice(result);
+            });
+        });
+    }
+
+    private void favoriteSelectedMedia() {
+        ArrayList<Media> snapshot = new ArrayList<>(selectedMedia);
+        if (snapshot.isEmpty()) return;
+        ArrayList<Media> allowed = new ArrayList<>();
+        int locked = 0;
+        for (Media item : snapshot) {
+            if (canChangeFavorite(item.hash)) allowed.add(item);
+            else locked++;
+        }
+        if (allowed.isEmpty()) {
+            showTopNotice("请先从收藏页解锁这些素材所在的私密收藏夹");
+            return;
+        }
+        if (locked > 0) showTopNotice("有 " + locked + " 个私密素材已跳过");
+        showFavoriteDestination(null, "", allowed.size(), group -> favoriteMediaBatch(allowed, group), null);
+    }
+
+    private void favoriteMediaBatch(ArrayList<Media> items, String group) {
+        ScanRecord source = currentRecord;
+        worker.execute(() -> {
+            ArrayList<Media> copied = new ArrayList<>();
+            int failed = 0;
+            for (Media item : items) {
+                try {
+                    copyMediaToFavorites(item);
+                    copied.add(item);
+                } catch (Exception error) {
+                    failed++;
+                }
+            }
+            int added = copied.size();
+            int failedCount = failed;
+            runOnUiThread(() -> {
+                boolean groupsChanged = false;
+                boolean sourcesChanged = false;
+                for (Media item : copied) {
+                    groupsChanged |= assignFavoriteGroup(item, group);
+                    sourcesChanged |= rememberFavoriteSource(item, source, false);
+                }
+                if (groupsChanged) saveFavoriteGroups();
+                if (sourcesChanged) saveFavoriteSources();
+                if (showingFavorites && favoriteScreen != null) favoriteScreen.render();
+                String message = failedCount == 0
+                        ? "已收藏 " + added + " 个到「" + groupName(group) + "」"
+                        : "已收藏 " + added + " 个，" + failedCount + " 个失败";
+                if (added > 0 && showingReader && !isFinishing()) {
+                    showBottomNotice(message, "查看收藏", () -> openFavorites(this::returnToReaderFromFavorites));
+                } else showBottomNotice(message);
             });
         });
     }
