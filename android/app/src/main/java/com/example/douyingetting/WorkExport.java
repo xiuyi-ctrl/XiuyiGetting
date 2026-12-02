@@ -31,7 +31,7 @@ final class WorkExport {
         }
     }
 
-    static void writeZip(OutputStream output, List<File> files) throws IOException {
+    static void writeZip(OutputStream output, List<File> files, Runnable itemWritten) throws IOException {
         try (ZipOutputStream zip = new ZipOutputStream(output)) {
             HashSet<String> names = new HashSet<>();
             for (File file : files) {
@@ -41,6 +41,7 @@ final class WorkExport {
                 zip.putNextEntry(new ZipEntry(name));
                 Files.copy(file.toPath(), zip);
                 zip.closeEntry();
+                itemWritten.run();
             }
         }
     }

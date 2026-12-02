@@ -86,6 +86,7 @@ public class MainActivity extends Activity {
     private static final Pattern XHS_LINK = Pattern.compile("https?://(?:[^\\s/]+\\.)?(?:xiaohongshu\\.com|xhslink\\.cn)/[^\\s]+", Pattern.CASE_INSENSITIVE);
     private static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService thumbnailWorker = Executors.newFixedThreadPool(2);
     private final ArrayList<Media> media = new ArrayList<>();
     private final ArrayList<ScanRecord> records = new ArrayList<>();
     private final BatchExtraction batch = new BatchExtraction();
@@ -2571,7 +2572,7 @@ public class MainActivity extends Activity {
         includePrivate.setText("包含私密收藏夹");
         includePrivate.setTextColor(INK);
         if (backupScope != 0) panel.addView(includePrivate);
-        addSheetChoice(panel, "加密备份", "使用密码保护备份文件", R.drawable.blue_lock, false, () ->
+        addSheetChoice(panel, "加密备份 · .xiuyibak", "使用 6 位密码保护，在咻咿中恢复", R.drawable.blue_lock, false, () ->
                 dismissCardDialog(dialog, () -> {
                     backupEncrypted = true;
                     backupIncludePrivate = backupScope != 0 && includePrivate.isChecked();
@@ -2582,7 +2583,7 @@ public class MainActivity extends Activity {
                         verifyPrivateBackupGroups(groups, 0);
                     }
                 }));
-        addSheetChoice(panel, "普通备份", "包含提取记录和所选公开收藏", R.drawable.dialog_file, false, () ->
+        addSheetChoice(panel, "普通备份 · ZIP", "可解压，也可在咻咿中恢复", R.drawable.dialog_file, false, () ->
                 dismissCardDialog(dialog, () -> {
                     backupEncrypted = false;
                     backupIncludePrivate = false;
@@ -2627,9 +2628,9 @@ public class MainActivity extends Activity {
         LinearLayout panel = dialogPanel(R.drawable.extract_download, false, "导出收藏夹", group);
         addMenuCard(panel, R.drawable.extract_download, "素材 ZIP", "打包此收藏夹中的原文件", v ->
                 dismissCardDialog(dialog, () -> exportFavoriteGroup(group, true)));
-        addMenuCard(panel, R.drawable.dialog_file, "咻咿备份", "保留收藏夹、原文件和作品来源", v ->
+        addMenuCard(panel, R.drawable.dialog_file, "咻咿备份 · ZIP", "保留收藏夹、原文件和作品来源", v ->
                 dismissCardDialog(dialog, () -> exportFavoriteGroup(group, false)));
-        addMenuCard(panel, R.drawable.blue_lock, "加密备份", "使用备份密码保护这个收藏夹", v ->
+        addMenuCard(panel, R.drawable.blue_lock, "加密备份 · .xiuyibak", "使用备份密码保护这个收藏夹", v ->
                 dismissCardDialog(dialog, () -> {
                     backupScope = 1;
                     backupGroup = group;
@@ -2755,7 +2756,7 @@ public class MainActivity extends Activity {
         boolean materialsOnly = backupMaterialsOnly;
         byte[] favoriteMetadata = materialsOnly || favorites.isEmpty() ? null : favoriteBackupMetadata(favorites, backupGroup);
         recordTransferBusy = true;
-        android.app.Dialog progress = backupProgress("正在导出…", "正在打包所选文件。");
+        ExportProgress progress = new ExportProgress("正在导出…", snapshot.size() + favorites.size());
         worker.execute(() -> {
             try {
                 java.util.LinkedHashMap<String, File> folders = new java.util.LinkedHashMap<>();
@@ -2768,22 +2769,22 @@ public class MainActivity extends Activity {
                     if (output == null) throw new java.io.IOException("无法写入所选位置");
                     if (materialsOnly) {
                         if (favorites.isEmpty()) throw new java.io.IOException("收藏夹为空");
-                        WorkExport.writeZip(output, favorites);
+                        WorkExport.writeZip(output, favorites, progress::itemWritten);
                         favoriteCount = favorites.size();
                     } else favoriteCount = RecordArchive.write(password == null ? output : BackupEncryption.encrypt(output, password),
                             folders, favorites, favoriteMetadata,
-                            this::recordArchiveFiles, this::favoriteArchiveExtension);
+                            this::recordArchiveFiles, this::favoriteArchiveExtension, progress::itemWritten);
                 }
                 String report = materialsOnly ? "已导出 " + favoriteCount + " 个收藏素材"
                         : "导出成功：记录 " + snapshot.size() + " 条，收藏 " + favoriteCount + " 个";
                 runOnUiThread(() -> {
-                    if (finishBackupProgress(progress)) showBottomNotice(report);
+                    if (finishBackupProgress(progress.dialog)) showBottomNotice(report);
                 });
             } catch (Exception error) {
                 try { android.provider.DocumentsContract.deleteDocument(getContentResolver(), uri); }
                 catch (Exception ignored) { }
                 runOnUiThread(() -> {
-                    if (finishBackupProgress(progress)) showMessage(R.drawable.dialog_file, "未能导出", archiveFailureReason(error, true));
+                    if (finishBackupProgress(progress.dialog)) showMessage(R.drawable.dialog_file, "未能导出", archiveFailureReason(error, true));
                 });
             } finally {
                 if (password != null) java.util.Arrays.fill(password, '\0');
@@ -2848,6 +2849,10 @@ public class MainActivity extends Activity {
     }
 
     private android.app.Dialog backupProgress(String title, String detail) {
+        return backupProgress(title, detail, null);
+    }
+
+    private android.app.Dialog backupProgress(String title, String detail, ProgressBar bar) {
         android.app.Dialog progress = new android.app.Dialog(this);
         progress.setCancelable(false);
         LinearLayout panel = new LinearLayout(this);
@@ -2855,20 +2860,52 @@ public class MainActivity extends Activity {
         panel.setGravity(Gravity.CENTER);
         panel.setPadding(dp(24), dp(24), dp(24), dp(24));
         panel.setBackground(card(24));
-        ProgressBar spinner = new ProgressBar(this);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
-        panel.addView(spinner, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        if (bar == null) {
+            ProgressBar spinner = new ProgressBar(this);
+            spinner.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+            panel.addView(spinner, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        }
         TextView progressTitle = homeLabel(title, 18, INK, 750);
         progressTitle.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(-1, -2);
-        progressParams.topMargin = dp(16);
+        progressParams.topMargin = bar == null ? dp(16) : 0;
         panel.addView(progressTitle, progressParams);
         TextView progressDetail = homeLabel(detail, 13, INK2, 400);
         progressDetail.setGravity(Gravity.CENTER);
         progressDetail.setPadding(0, dp(8), 0, 0);
         panel.addView(progressDetail);
+        if (bar != null) {
+            LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, dp(12));
+            barParams.topMargin = dp(12);
+            panel.addView(bar, barParams);
+        }
         showCardDialog(progress, panel);
         return progress;
+    }
+
+    private final class ExportProgress {
+        final android.app.Dialog dialog;
+        private final ProgressBar bar;
+        private final int total;
+        private int completed, percent;
+
+        ExportProgress(String title, int total) {
+            this.total = total;
+            bar = new ProgressBar(MainActivity.this, null, android.R.attr.progressBarStyleHorizontal);
+            bar.setProgressTintList(ColorStateList.valueOf(ACCENT));
+            bar.setProgressBackgroundTintList(ColorStateList.valueOf(ACCENT_SOFT));
+            dialog = backupProgress(title, "正在处理所选项目", bar);
+        }
+
+        void itemWritten() {
+            // Reserve completion for closing the archive or publishing the last file.
+            int next = (int) (99L * ++completed / total);
+            if (next == percent) return;
+            percent = next;
+            runOnUiThread(() -> {
+                if (dialog.isShowing()) bar.setProgress(next, true);
+            });
+        }
     }
 
     private boolean finishBackupProgress(android.app.Dialog progress) {
@@ -4380,6 +4417,7 @@ public class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(16), dp(6), dp(16), dp(28));
         scroll.addView(page);
+        watchResultThumbnails(page, false);
         refreshRecordList = () -> {
             if (showingRecords && page.isAttachedToWindow()) {
                 int position = scroll.getScrollY();
@@ -4795,7 +4833,10 @@ public class MainActivity extends Activity {
             icon.setClipToOutline(true);
             card.addView(icon, new LinearLayout.LayoutParams(dp(40), dp(40)));
             if (cover != null) {
-                ImageView preview = recordCover(cover);
+                ResultThumbnail preview = new ResultThumbnail(null, false);
+                preview.setBackground(shape(TRACK, 8));
+                preview.setClipToOutline(true);
+                preview.bind(cover);
                 LinearLayout.LayoutParams coverParams = new LinearLayout.LayoutParams(dp(coverWidth), dp(102));
                 coverParams.leftMargin = dp(10);
                 card.addView(preview, coverParams);
@@ -5775,6 +5816,7 @@ public class MainActivity extends Activity {
         results = new LinearLayout(this);
         results.setOrientation(LinearLayout.VERTICAL);
         content.addView(results);
+        watchResultThumbnails(results, false);
 
         View saveDivider = new View(this);
         saveDivider.setBackgroundColor(LINE);
@@ -7922,7 +7964,6 @@ public class MainActivity extends Activity {
             results.addView(resultRow, rowParams);
         }
         int tileWidth = (getResources().getDisplayMetrics().widthPixels - dp(48)) / 3;
-        LinearLayout row = resultRow;
         FrameLayout art = new FrameLayout(this);
         art.setBackground(outlined(12, SURFACE));
         pressFeedback(art);
@@ -7930,20 +7971,9 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams artParams = new LinearLayout.LayoutParams(tileWidth, tileWidth);
         if (displayedCount % 3 != 0) artParams.leftMargin = dp(8);
         resultRow.addView(art, artParams);
-        ImageView image = new ImageView(this);
-        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        ResultThumbnail image = new ResultThumbnail(null, true);
+        image.bind(item);
         art.addView(image, new FrameLayout.LayoutParams(-1, -1));
-        if (item.thumbnail != null) {
-            bindThumbnail(image, item.thumbnail);
-        } else {
-            worker.execute(() -> {
-                Drawable thumbnail = decodeThumbnail(item.file);
-                item.thumbnail = thumbnail;
-                runOnUiThread(() -> {
-                    if (thumbnail != null && row.getParent() == results && showingReader) bindThumbnail(image, thumbnail);
-                });
-            });
-        }
         if ("video/mp4".equals(item.mime)) {
             ImageView play = icon(R.drawable.extract_play, Color.WHITE);
             play.setPadding(dp(5), dp(5), dp(5), dp(5));
@@ -8015,12 +8045,124 @@ public class MainActivity extends Activity {
         emptyResults.setVisibility(View.GONE);
     }
 
-    private void bindThumbnail(ImageView image, Drawable thumbnail) {
-        image.setImageDrawable(thumbnail);
-        if (thumbnail instanceof Animatable) {
-            Animatable animation = (Animatable) thumbnail;
-            animations.add(animation);
-            if (showingReader) animation.start();
+    private void watchResultThumbnails(android.view.ViewGroup tiles, boolean grid) {
+        Rect visible = new Rect();
+        android.view.ViewTreeObserver.OnPreDrawListener loadVisible = () -> {
+            if (!tiles.isShown() || !tiles.getLocalVisibleRect(visible)) return true;
+            if (grid) {
+                for (int i = 0; i < tiles.getChildCount(); i++) {
+                    FrameLayout tile = (FrameLayout) tiles.getChildAt(i);
+                    if (tile.getBottom() > visible.top && tile.getTop() < visible.bottom)
+                        ((ResultThumbnail) tile.getChildAt(0)).request();
+                }
+            } else {
+                int first = 0, end = tiles.getChildCount();
+                while (first < end) {
+                    int middle = (first + end) / 2;
+                    if (tiles.getChildAt(middle).getBottom() <= visible.top) first = middle + 1;
+                    else end = middle;
+                }
+                for (int i = first; i < tiles.getChildCount(); i++) {
+                    View child = tiles.getChildAt(i);
+                    if (child.getTop() >= visible.bottom) break;
+                    if (!(child instanceof LinearLayout)) continue;
+                    LinearLayout row = (LinearLayout) child;
+                    for (int j = 0; j < row.getChildCount(); j++) {
+                        View thumbnail = row.getChildAt(j);
+                        if (thumbnail instanceof FrameLayout) thumbnail = ((FrameLayout) thumbnail).getChildAt(0);
+                        if (thumbnail instanceof ResultThumbnail) ((ResultThumbnail) thumbnail).request();
+                    }
+                }
+            }
+            return true;
+        };
+        tiles.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {
+                view.getViewTreeObserver().addOnPreDrawListener(loadVisible);
+            }
+
+            @Override public void onViewDetachedFromWindow(View view) {
+                view.getViewTreeObserver().removeOnPreDrawListener(loadVisible);
+            }
+        });
+        if (tiles.isAttachedToWindow()) tiles.getViewTreeObserver().addOnPreDrawListener(loadVisible);
+    }
+
+    private final class ResultThumbnail extends ImageView {
+        private final android.util.LruCache<Media, Drawable.ConstantState> cache;
+        private final boolean animate;
+        private Media item;
+        private volatile int binding;
+        private boolean loading;
+        private int failures;
+
+        ResultThumbnail(android.util.LruCache<Media, Drawable.ConstantState> cache, boolean animate) {
+            super(MainActivity.this);
+            this.cache = cache;
+            this.animate = animate;
+            setScaleType(ScaleType.CENTER_CROP);
+        }
+
+        void bind(Media next) {
+            binding++;
+            item = next;
+            loading = false;
+            failures = 0;
+            setScaleType(ScaleType.CENTER_CROP);
+            Drawable thumbnail = next.thumbnail;
+            Drawable.ConstantState state = cache == null ? null : cache.get(next);
+            if (state == null && thumbnail != null) state = thumbnail.getConstantState();
+            showThumbnail(state == null ? thumbnail : state.newDrawable(getResources()));
+        }
+
+        void request() {
+            if (item == null || getDrawable() != null || loading || thumbnailWorker.isShutdown()) return;
+            loading = true;
+            Media target = item;
+            int request = binding;
+            thumbnailWorker.execute(() -> {
+                if (request != binding) return;
+                Drawable thumbnail = decodeThumbnail(target.file);
+                runOnUiThread(() -> {
+                    if (request != binding || isDestroyed()) return;
+                    if (thumbnail == null) {
+                        if (++failures == 1) postDelayed(() -> {
+                            if (request != binding) return;
+                            loading = false;
+                            invalidate();
+                        }, 350);
+                        else {
+                            setScaleType(ScaleType.CENTER_INSIDE);
+                            showThumbnail(icon(R.drawable.ic_image, INK3).getDrawable());
+                        }
+                        return;
+                    }
+                    Drawable.ConstantState state = thumbnail.getConstantState();
+                    if (cache == null) target.thumbnail = thumbnail;
+                    else if (state != null) cache.put(target, state);
+                    showThumbnail(cache == null && state != null ? state.newDrawable(getResources()) : thumbnail);
+                });
+            });
+        }
+
+        private void showThumbnail(Drawable thumbnail) {
+            if (animate && getDrawable() instanceof Animatable) {
+                Animatable previous = (Animatable) getDrawable();
+                previous.stop();
+                animations.remove(previous);
+            }
+            setImageDrawable(thumbnail);
+            if (animate && thumbnail instanceof Animatable) {
+                Animatable animation = (Animatable) thumbnail;
+                animations.add(animation);
+                if (showingReader) animation.start();
+            }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            binding++;
+            loading = false;
+            super.onDetachedFromWindow();
         }
     }
 
@@ -9552,13 +9694,13 @@ public class MainActivity extends Activity {
         for (MediaSaveMode mode : MediaSaveMode.values()) {
             if (mode.name().equals(stored)) return mode;
         }
-        return MediaSaveMode.DIRECT;
+        return MediaSaveMode.ZIP;
     }
 
     private void showMediaSaveSettings(TextView currentValue) {
         MediaSaveMode selected = mediaSaveMode();
         android.app.Dialog dialog = new android.app.Dialog(this);
-        LinearLayout panel = sheetPanel("保存方式", "应用于有作品来源的提取素材");
+        LinearLayout panel = sheetPanel("保存方式", "应用于提取素材 · 按作品建文件夹需有作品来源");
         for (MediaSaveMode mode : MediaSaveMode.values()) {
             addCheckedSheetChoice(panel, mode.label, mode.detail, mode.icon, mode == selected,
                     () -> dismissCardDialog(dialog, () -> {
@@ -9599,13 +9741,14 @@ public class MainActivity extends Activity {
             return;
         }
         MediaSaveMode mode = mediaSaveMode();
-        if (mode == MediaSaveMode.DIRECT || !canOrganizeSave(record)) {
+        boolean hasWork = canOrganizeSave(record);
+        if (mode == MediaSaveMode.DIRECT || (mode == MediaSaveMode.WORK_FOLDER && !hasWork)) {
             saveMediaBatch(items, SAVE_DIRECTORY, null, before, after);
             return;
         }
-        String platform = record.kuaishou ? "快手" : isXhsLink(record.link) ? "小红书" : "抖音";
-        String name = WorkExport.name(record.caption, record.link);
-        String path = SAVE_DIRECTORY + "/" + platform;
+        String name = hasWork ? WorkExport.name(record.caption, record.link) : "咻咿素材";
+        String path = hasWork ? SAVE_DIRECTORY + "/"
+                + (record.kuaishou ? "快手" : isXhsLink(record.link) ? "小红书" : "抖音") : SAVE_DIRECTORY;
         if (mode == MediaSaveMode.WORK_FOLDER) {
             saveMediaBatch(items, path + "/" + name, null, before, after);
         } else {
@@ -9615,18 +9758,23 @@ public class MainActivity extends Activity {
 
     private void saveMediaBatch(ArrayList<Media> items, String directory, String zipName, Runnable before, Runnable after) {
         if (before != null) before.run();
+        ExportProgress progress = new ExportProgress("正在保存素材…", items.size());
         worker.execute(() -> {
             if (zipName != null) {
                 try {
                     ArrayList<File> files = new ArrayList<>();
                     for (Media item : items) files.add(item.file);
-                    writeDownload(zipName, "application/zip", directory, out -> WorkExport.writeZip(out, files));
+                    writeDownload(zipName, "application/zip", directory, out -> WorkExport.writeZip(out, files, progress::itemWritten));
                     runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        progress.dialog.dismiss();
                         if (after != null) after.run();
                         showBottomNotice("已保存 ZIP · " + items.size() + " 项素材");
                     });
                 } catch (Exception error) {
                     runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        progress.dialog.dismiss();
                         if (after != null) after.run();
                         showMessage(R.drawable.extract_download, "ZIP 未能保存", fileFailureReason(error));
                     });
@@ -9636,9 +9784,12 @@ public class MainActivity extends Activity {
             int saved = 0;
             for (Media item : items) {
                 try { saveToDownloads(item, directory); saved++; } catch (Exception ignored) { }
+                progress.itemWritten();
             }
             int success = saved, failed = items.size() - saved;
             runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                progress.dialog.dismiss();
                 if (after != null) after.run();
                 showSaveBatchResult(success, failed);
             });
@@ -10153,6 +10304,7 @@ public class MainActivity extends Activity {
                 list.setPadding(dp(20), dp(12), dp(20), dp(20));
                 results.addView(list, new FrameLayout.LayoutParams(-1, -1));
                 favoriteGrid.setEmptyView(list);
+                watchResultThumbnails(favoriteGrid, true);
                 favoriteGrid.setAdapter(new android.widget.BaseAdapter() {
                     @Override public int getCount() { return visibleFavorites.size(); }
                     @Override public Media getItem(int position) { return visibleFavorites.get(position); }
@@ -10166,6 +10318,7 @@ public class MainActivity extends Activity {
                 });
                 favoriteGrid.setOnItemClickListener((parent, view, position, id) -> ((FavoriteTile) view).activate());
             }
+            if (imported) watchResultThumbnails(list, false);
 
             actions = new LinearLayout(MainActivity.this);
             actions.setPadding(dp(12), dp(6), dp(12), dp(6));
@@ -10836,24 +10989,16 @@ public class MainActivity extends Activity {
         }
 
         private class FavoriteTile extends FrameLayout {
-            private final ImageView image;
+            private final ResultThumbnail image;
             private final TextView badge;
             private final TextView check;
             private Media item;
-            private volatile int binding;
-            private boolean requested;
 
             FavoriteTile() {
                 super(MainActivity.this);
                 setBackground(card(10));
                 setClipToOutline(true);
-                image = new ImageView(MainActivity.this) {
-                    @Override protected void onDraw(android.graphics.Canvas canvas) {
-                        super.onDraw(canvas);
-                        if (!imported && !requested && getLocalVisibleRect(new Rect())) loadThumbnail();
-                    }
-                };
-                image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                image = new ResultThumbnail(favoriteThumbnails, false);
                 addView(image, new FrameLayout.LayoutParams(-1, -1));
                 badge = label("", 10, Color.WHITE, true);
                 badge.setPadding(dp(6), dp(2), dp(6), dp(2));
@@ -10879,12 +11024,8 @@ public class MainActivity extends Activity {
             }
 
             void bind(Media next) {
-                binding++;
                 item = next;
-                Drawable.ConstantState cached = favoriteThumbnails.get(item);
-                Drawable thumbnail = cached == null ? item.thumbnail : cached.newDrawable(getResources());
-                image.setImageDrawable(thumbnail);
-                requested = thumbnail != null;
+                image.bind(next);
                 int type = type(item);
                 badge.setVisibility(type == 1 ? GONE : VISIBLE);
                 badge.setText(kuaishou && PHONE_MEDIA_KIND.equals(item.kind) ? PHONE_MEDIA_KIND : categories[type]);
@@ -10893,21 +11034,6 @@ public class MainActivity extends Activity {
                 updateTile(this, check, item);
             }
 
-            private void loadThumbnail() {
-                requested = true;
-                Media target = item;
-                int request = binding;
-                worker.execute(() -> {
-                    if (request != binding) return;
-                    Drawable thumbnail = decodeThumbnail(target.file);
-                    runOnUiThread(() -> {
-                        if (request != binding || favoriteScreen != FavoritesScreen.this || isDestroyed()) return;
-                        Drawable.ConstantState state = thumbnail == null ? null : thumbnail.getConstantState();
-                        if (state != null) favoriteThumbnails.put(target, state);
-                        image.setImageDrawable(thumbnail);
-                    });
-                });
-            }
         }
 
         private void updateTile(FrameLayout tile, TextView check, Media item) {
@@ -11208,6 +11334,7 @@ public class MainActivity extends Activity {
             pendingRestore = null;
         }
         for (Animatable animation : animations) animation.stop();
+        thumbnailWorker.shutdownNow();
         worker.shutdownNow();
         browser.destroy();
         super.onDestroy();

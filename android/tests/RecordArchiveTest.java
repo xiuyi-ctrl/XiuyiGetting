@@ -45,7 +45,23 @@ public class RecordArchiveTest {
         File favorite = new File(source, "favorite.gif"); Files.write(favorite.toPath(), ANIMATION);
         check(favorite.setLastModified(1600000000000L));
         Map<String, File> records = Collections.singletonMap("record-1", record);
-        byte[] complete = write(records, Arrays.asList(favorite, favorite));
+        int[] processed = {0};
+        ByteArrayOutputStream backup = new ByteArrayOutputStream();
+        int unique = RecordArchive.write(backup, records, Arrays.asList(favorite, favorite), null,
+                RecordArchiveTest::validateRecord, RecordArchiveTest::validateFavorite, () -> processed[0]++);
+        check(unique == 1 && processed[0] == 3);
+        byte[] complete = backup.toByteArray();
+        ByteArrayOutputStream materials = new ByteArrayOutputStream();
+        processed[0] = 0;
+        WorkExport.writeZip(materials, Arrays.asList(favorite, favorite), () -> processed[0]++);
+        check(processed[0] == 2);
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(materials.toByteArray()))) {
+            check(zip.getNextEntry().getName().equals("favorite.gif"));
+            check(Arrays.equals(zip.readAllBytes(), ANIMATION));
+            check(zip.getNextEntry().getName().equals("2-favorite.gif"));
+            check(Arrays.equals(zip.readAllBytes(), ANIMATION));
+            check(zip.getNextEntry() == null);
+        }
         File all = new File(root, "all"); check(all.mkdirs());
         File stage = new File(all, "stage");
         File recordsDestination = new File(all, "records");

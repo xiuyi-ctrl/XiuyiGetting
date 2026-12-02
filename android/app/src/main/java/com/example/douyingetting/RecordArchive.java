@@ -111,6 +111,11 @@ final class RecordArchive {
     }
     static int write(OutputStream output, Map<String, File> records, Collection<File> favorites,
                      byte[] favoriteMetadata, Validator validator, FavoriteValidator favoriteValidator) throws Exception {
+        return write(output, records, favorites, favoriteMetadata, validator, favoriteValidator, () -> {});
+    }
+    static int write(OutputStream output, Map<String, File> records, Collection<File> favorites,
+                     byte[] favoriteMetadata, Validator validator, FavoriteValidator favoriteValidator,
+                     Runnable itemWritten) throws Exception {
         if (favoriteMetadata != null && (favoriteMetadata.length > MAX_METADATA_BYTES || favorites.isEmpty()))
             throw new IOException("收藏备份元数据过大或缺少收藏文件");
         int favoriteCount = 0;
@@ -135,12 +140,16 @@ final class RecordArchive {
                     try (InputStream input = new FileInputStream(file)) { copy(input, zip); }
                     zip.closeEntry();
                 }
+                itemWritten.run();
             }
             HashSet<String> hashes = new HashSet<>();
             for (File file : favorites) {
                 String extension = favoriteValidator.extension(file);
                 String hash = hash(file);
-                if (!hashes.add(hash)) continue;
+                if (!hashes.add(hash)) {
+                    itemWritten.run();
+                    continue;
+                }
                 total += file.length();
                 if (total > MAX_BYTES) throw new IOException("备份超过 2 GB，请先清理不需要的素材");
                 ZipEntry favorite = new ZipEntry("favorites/" + hash + extension);
@@ -149,6 +158,7 @@ final class RecordArchive {
                 try (InputStream input = new FileInputStream(file)) { copy(input, zip); }
                 zip.closeEntry();
                 favoriteCount++;
+                itemWritten.run();
             }
             if (records.isEmpty() && favoriteCount == 0) throw new IOException("没有可导出的记录或收藏");
         }
