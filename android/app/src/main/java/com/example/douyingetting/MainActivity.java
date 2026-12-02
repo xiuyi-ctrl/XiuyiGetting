@@ -696,34 +696,39 @@ public class MainActivity extends Activity {
         readerIcon(back, R.drawable.extract_back, 20);
         TextView heading = (TextView) top.getChildAt(1);
         heading.setTypeface(homeTypeface(750));
-        heading.setTextSize(20);
+        heading.setTextSize(18);
         ScrollView scroll = new ScrollView(this);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(16), dp(8), dp(16), dp(16));
+        content.setPadding(dp(16), dp(10), dp(16), dp(16));
         scroll.addView(content);
 
         LinearLayout linkCard = new LinearLayout(this);
         linkCard.setOrientation(LinearLayout.VERTICAL);
         linkCard.setBackground(card(15));
         linkCard.setPadding(dp(12), dp(12), dp(12), dp(12));
-        content.addView(linkCard, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams linkCardParams = new LinearLayout.LayoutParams(-1, -2);
+        linkCardParams.bottomMargin = dp(14);
+        content.addView(linkCard, linkCardParams);
         EditText links = new EditText(this);
         links.setGravity(Gravity.TOP | Gravity.START);
         links.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        links.setTextSize(14);
+        links.setTextSize(13);
         links.setTypeface(homeTypeface(450));
         links.setTextColor(INK);
         links.setHintTextColor(INK3);
-        links.setHint("粘贴多条作品链接或分享文案");
+        links.setHint("粘贴多条作品链接或分享文案\n每行一条，自动识别平台");
         links.setMinLines(3);
         links.setMaxLines(5);
-        links.setPadding(dp(12), dp(10), dp(12), dp(10));
+        links.setPadding(dp(12), dp(11), dp(12), dp(11));
         links.setBackground(shape(TRACK, 12));
         linkCard.addView(links, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout inputActions = new LinearLayout(this);
-        linkCard.addView(inputActions, batchRowParams());
+        LinearLayout.LayoutParams inputActionsParams = new LinearLayout.LayoutParams(-1, -2);
+        inputActionsParams.topMargin = dp(11);
+        inputActionsParams.bottomMargin = dp(4);
+        linkCard.addView(inputActions, inputActionsParams);
         Button paste = dialogButton("粘贴", false, false, v -> {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
@@ -734,19 +739,52 @@ public class MainActivity extends Activity {
             if (links.length() > 0) links.append("\n");
             links.append(clip.getItemAt(0).coerceToText(this));
         });
-        readerIcon(paste, R.drawable.extract_paste, 16);
-        LinearLayout.LayoutParams pasteParams = new LinearLayout.LayoutParams(dp(84), -2);
-        pasteParams.rightMargin = dp(8);
+        paste.setBackground(outlined(11, SURFACE));
+        paste.setTextColor(INK2);
+        paste.setMinHeight(0);
+        paste.setMinimumHeight(0);
+        centerButtonIcon(paste, R.drawable.extract_paste, INK2, 17);
+        LinearLayout.LayoutParams pasteParams = new LinearLayout.LayoutParams(dp(84), dp(42));
+        pasteParams.rightMargin = dp(9);
         inputActions.addView(paste, pasteParams);
-        android.widget.CheckBox merge = new android.widget.CheckBox(this);
-        merge.setText("同平台链接合并为一条记录");
-        merge.setTextColor(INK);
-        linkCard.addView(merge, new LinearLayout.LayoutParams(-1, -2));
+        // 合并勾选：19dp 圆角方框，选中铺蓝底白色对勾（对齐美术稿，不用系统 CheckBox）
+        boolean[] mergeChecked = {false};
+        LinearLayout merge = new LinearLayout(this);
+        merge.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams mergeParams = new LinearLayout.LayoutParams(-1, -2);
+        mergeParams.topMargin = dp(11);
+        ImageView mergeBox = new ImageView(this);
+        mergeBox.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        mergeBox.setPadding(dp(3), dp(3), dp(3), dp(3));
+        merge.addView(mergeBox, new LinearLayout.LayoutParams(dp(19), dp(19)));
+        TextView mergeText = homeLabel("同平台链接合并为一条记录", 12, INK2, 500);
+        LinearLayout.LayoutParams mergeTextParams = new LinearLayout.LayoutParams(-2, -2);
+        mergeTextParams.leftMargin = dp(8);
+        merge.addView(mergeText, mergeTextParams);
+        Runnable refreshMergeBox = () -> {
+            if (mergeChecked[0]) {
+                mergeBox.setBackground(shape(ACCENT, 6));
+                mergeBox.setImageResource(R.drawable.extract_check);
+                mergeBox.setImageTintList(ColorStateList.valueOf(android.graphics.Color.WHITE));
+            } else {
+                GradientDrawable box = shape(SURFACE, 6);
+                box.setStroke(dp(1), LINE);
+                mergeBox.setBackground(box);
+                mergeBox.setImageDrawable(null);
+            }
+        };
+        refreshMergeBox.run();
+        merge.setOnClickListener(v -> {
+            mergeChecked[0] = !mergeChecked[0];
+            refreshMergeBox.run();
+        });
+        pressFeedback(merge);
+        linkCard.addView(merge, mergeParams);
         Button add = dialogButton("加入队列", false, false, v -> {
             String text = links.getText().toString();
             BatchExtraction incoming = new BatchExtraction();
             incoming.add(text);
-            if (merge.isChecked() && incoming.tasks.stream().map(task -> task.platform).distinct().count() > 1) {
+            if (mergeChecked[0] && incoming.tasks.stream().map(task -> task.platform).distinct().count() > 1) {
                 showTopNotice("合并记录仅支持同一个平台，请分平台加入");
                 return;
             }
@@ -756,7 +794,7 @@ public class MainActivity extends Activity {
                 showTopNotice(text.trim().isEmpty() ? "请先粘贴作品链接" : "没有找到可加入的新链接");
                 return;
             }
-            if (merge.isChecked()) {
+            if (mergeChecked[0]) {
                 String group = UUID.randomUUID().toString();
                 for (int i = before; i < batch.tasks.size(); i++) batch.tasks.get(i).mergeGroup = group;
             }
@@ -766,24 +804,18 @@ public class MainActivity extends Activity {
             showBatch(sharedQueuedNotice(added));
         });
         add.setTextColor(ACCENT);
-        add.setBackground(shape(ACCENT_SOFT, 12));
+        add.setTypeface(homeTypeface(700));
+        add.setBackground(shape(ACCENT_SOFT, 11));
+        add.setMinHeight(0);
+        add.setMinimumHeight(0);
         add.setSingleLine(true);
         add.setGravity(Gravity.CENTER);
-        Drawable plus = getDrawable(R.drawable.group_add).mutate();
-        plus.setTint(ACCENT);
-        plus.setBounds(0, 0, dp(17), dp(17));
-        add.setCompoundDrawablesRelative(plus, null, null, null);
-        add.setCompoundDrawablePadding(dp(6));
-        add.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            int textWidth = (int) Math.ceil(add.getPaint().measureText(add.getText().toString()));
-            int padding = Math.max(dp(8), (r - l - textWidth - dp(33)) / 2);
-            if (add.getPaddingLeft() != padding) add.setPadding(padding, dp(8), padding, dp(8));
-        });
-        inputActions.addView(add, new LinearLayout.LayoutParams(0, -2, 1));
+        centerButtonIcon(add, R.drawable.group_add, ACCENT, 18);
+        inputActions.addView(add, new LinearLayout.LayoutParams(0, dp(42), 1));
 
         batchSummary = homeLabel("", 13, INK2, 650);
-        LinearLayout.LayoutParams summaryParams = batchRowParams();
-        summaryParams.topMargin = dp(18);
+        LinearLayout.LayoutParams summaryParams = new LinearLayout.LayoutParams(-1, -2);
+        summaryParams.setMargins(dp(2), 0, dp(2), dp(11));
         content.addView(batchSummary, summaryParams);
         batchRows = new LinearLayout(this);
         batchRows.setOrientation(LinearLayout.VERTICAL);
@@ -792,8 +824,10 @@ public class MainActivity extends Activity {
         batchDivider.setBackgroundColor(LINE);
         root.addView(batchDivider, new LinearLayout.LayoutParams(-1, 1));
         batchFooter = new LinearLayout(this);
+        batchFooter.setOrientation(LinearLayout.HORIZONTAL);
+        batchFooter.setGravity(Gravity.CENTER_VERTICAL);
         batchFooter.setBackgroundColor(SURFACE);
-        batchFooter.setPadding(dp(16), dp(8), dp(16), dp(12));
+        batchFooter.setPadding(dp(16), dp(12), dp(16), dp(12));
         root.addView(batchFooter);
         refreshBatch();
         root.setFocusableInTouchMode(true);
@@ -827,8 +861,7 @@ public class MainActivity extends Activity {
             if (task.mergeGroup.isEmpty() || !shownMerged.add(task.mergeGroup)) continue;
             for (ScanRecord record : records) {
                 if (!task.mergeGroup.equals(record.mergeBatch)) continue;
-                addMenuCard(batchRows, R.drawable.blue_history, "查看汇总记录",
-                        BatchExtraction.PLATFORMS[recordPlatform(record)] + " · " + record.items.size() + " 项素材", v -> {
+                addMergedCard(batchRows, BatchExtraction.PLATFORMS[recordPlatform(record)] + " · " + record.items.size() + " 项素材", v -> {
                             previewingBatchRecord = true;
                             showRecord(record);
                         });
@@ -837,27 +870,37 @@ public class MainActivity extends Activity {
         }
         batchFooter.removeAllViews();
         BatchExtraction.Task next = batch.next();
+        Button primary = null;
         if (next != null) {
-            Button start = dialogButton(next.state == BatchExtraction.State.ACTION ? "继续当前任务" : "开始提取",
+            primary = dialogButton(next.state == BatchExtraction.State.ACTION ? "继续当前任务" : "开始提取",
                     true, false, v -> startBatch());
-            batchFooter.addView(start, new LinearLayout.LayoutParams(-1, dp(46)));
+            centerButtonIcon(primary, R.drawable.extract_play, Color.WHITE, 18);
         } else if (!batch.tasks.isEmpty()) {
             if (!pendingMergeGroups().isEmpty()) {
-                batchFooter.addView(dialogButton("汇总已完成记录", true, false, v -> startBatch()),
-                        new LinearLayout.LayoutParams(-1, dp(46)));
+                primary = dialogButton("汇总已完成记录", true, false, v -> startBatch());
             } else {
                 int loose = looseQueueRecords().size();
                 if (loose >= 2) {
-                    batchFooter.addView(dialogButton("合并已完成的 " + loose + " 条", true, false,
-                            v -> mergeLooseQueueRecords()),
-                            new LinearLayout.LayoutParams(-1, dp(46)));
+                    primary = dialogButton("合并已完成的 " + loose + " 条", true, false,
+                            v -> mergeLooseQueueRecords());
                 }
             }
-            batchFooter.addView(dialogButton("清空队列", false, false, v -> {
+        }
+        if (primary != null) {
+            LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(0, dp(46), 1);
+            if (!batch.tasks.isEmpty()) pp.rightMargin = dp(10);
+            batchFooter.addView(primary, pp);
+        }
+        if (!batch.tasks.isEmpty()) {
+            Button ghost = dialogButton("清空队列", false, false, v -> {
                 batch.tasks.clear();
                 saveBatch();
                 showBatch(null);
-            }), new LinearLayout.LayoutParams(-1, dp(46)));
+            });
+            ghost.setBackground(outlined(12, SURFACE));
+            ghost.setTextColor(INK2);
+            ghost.setPadding(dp(18), 0, dp(18), 0);
+            batchFooter.addView(ghost, new LinearLayout.LayoutParams(-2, dp(46)));
         }
         int footerVisibility = batchFooter.getChildCount() > 0 ? View.VISIBLE : View.GONE;
         batchDivider.setVisibility(footerVisibility);
@@ -870,22 +913,50 @@ public class MainActivity extends Activity {
         return params;
     }
 
+    private void addMergedCard(LinearLayout parent, String detail, View.OnClickListener action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(shape(ACCENT_SOFT, 14));
+        row.setPadding(dp(14), dp(13), dp(14), dp(13));
+        ImageView glyph = new ImageView(this);
+        glyph.setImageResource(R.drawable.blue_history);
+        glyph.setColorFilter(ACCENT);
+        row.addView(glyph, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, -2, 1);
+        wp.leftMargin = dp(11);
+        words.addView(homeLabel("查看汇总记录", 13, INK, 750));
+        words.addView(homeLabel(detail, 11, INK2, 450));
+        row.addView(words, wp);
+        ImageView chevron = new ImageView(this);
+        chevron.setImageResource(R.drawable.extract_chevron);
+        chevron.setColorFilter(ACCENT);
+        row.addView(chevron, new LinearLayout.LayoutParams(dp(18), dp(18)));
+        row.setOnClickListener(action);
+        pressFeedback(row);
+        parent.addView(row, batchRowParams());
+    }
+
     private void addBatchRow(LinearLayout content, BatchExtraction.Task task) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setBackground(card(14));
-        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        row.setPadding(dp(12), dp(12), dp(12), dp(12));
         content.addView(row, batchRowParams());
 
         LinearLayout rowHeader = new LinearLayout(this);
         rowHeader.setGravity(Gravity.CENTER_VERTICAL);
         row.addView(rowHeader, new LinearLayout.LayoutParams(-1, -2));
-        int artwork = task.platform == 0 ? R.drawable.home_douyin
-                : task.platform == 1 ? R.drawable.home_xiaohongshu : R.drawable.home_kuaishou;
+        int glyph = task.platform == 0 ? R.drawable.pf_music
+                : task.platform == 1 ? R.drawable.pf_book : R.drawable.pf_film;
         ImageView platformIcon = new ImageView(this);
-        platformIcon.setImageResource(artwork);
+        platformIcon.setImageResource(glyph);
+        platformIcon.setColorFilter(ACCENT);
         platformIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        platformIcon.setBackground(shape(SURFACE, 8));
+        platformIcon.setPadding(dp(8), dp(8), dp(8), dp(8));
+        platformIcon.setBackground(shape(ACCENT_SOFT, 9));
         platformIcon.setClipToOutline(true);
         rowHeader.addView(platformIcon, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
@@ -897,25 +968,32 @@ public class MainActivity extends Activity {
         rowHeader.addView(words, wordsParams);
         words.addView(homeLabel(BatchExtraction.PLATFORMS[task.platform], 14, INK, 750));
         TextView link = homeLabel(task.link.replaceFirst("^https://", ""), 12, INK2, 450);
-        link.setMaxLines(2);
+        link.setMaxLines(1);
         link.setEllipsize(android.text.TextUtils.TruncateAt.END);
         words.addView(link);
 
         boolean attention = task.state == BatchExtraction.State.ACTION || task.state == BatchExtraction.State.PARTIAL;
-        boolean highlighted = task.state == BatchExtraction.State.DONE || task.state == BatchExtraction.State.RUNNING;
-        TextView state = homeLabel(task.state.label, 11, attention ? DANGER : highlighted ? ACCENT : INK2, 650);
+        boolean running = task.state == BatchExtraction.State.RUNNING;
+        boolean done = task.state == BatchExtraction.State.DONE;
+        int badgeBg = attention ? (darkMode ? 0xff3a2422 : 0xfffbeae9) : running ? ACCENT : done ? ACCENT_SOFT : TRACK;
+        int badgeFg = attention ? DANGER : running ? android.graphics.Color.WHITE : done ? ACCENT : INK2;
+        TextView state = homeLabel(task.state.label, 11, badgeFg, 650);
         state.setGravity(Gravity.CENTER);
-        state.setPadding(dp(8), 0, dp(8), 0);
-        state.setBackground(shape(attention ? (darkMode ? 0xff422b3b : 0xffffedf0) : highlighted ? ACCENT_SOFT : TRACK, 12));
-        rowHeader.addView(state, new LinearLayout.LayoutParams(-2, dp(26)));
+        state.setPadding(dp(9), 0, dp(9), 0);
+        state.setBackground(shape(badgeBg, 12));
+        rowHeader.addView(state, new LinearLayout.LayoutParams(-2, dp(24)));
         if (!task.detail.isEmpty()) {
             TextView detail = homeLabel(task.detail, 12, attention ? DANGER : INK2, 450);
-            row.addView(detail, batchRowParams());
+            LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(-1, -2);
+            detailParams.setMargins(dp(46), dp(9), 0, 0);
+            row.addView(detail, detailParams);
         }
 
         LinearLayout actions = new LinearLayout(this);
         actions.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(actions);
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(-1, -2);
+        actionsParams.setMargins(dp(46), dp(10), 0, 0);
+        row.addView(actions, actionsParams);
         String method = task.comments ? "评论素材" : "作品正文";
         if (task.state == BatchExtraction.State.QUEUED && task.platform != 2) {
             addBatchAction(actions, method, true, () -> {
@@ -930,7 +1008,6 @@ public class MainActivity extends Activity {
         } else {
             addBatchAction(actions, method, true, null);
         }
-        actions.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         if (task.state == BatchExtraction.State.QUEUED) {
             addBatchAction(actions, "移除", false, () -> {
                 batch.tasks.remove(task);
@@ -946,7 +1023,7 @@ public class MainActivity extends Activity {
         }
         ScanRecord record = batchRecord(task);
         if (record != null && task.state != BatchExtraction.State.ACTION) {
-            addBatchAction(actions, "查看记录", true, () -> {
+            addBatchAction(actions, "查看记录", false, () -> {
                 if (!canStartBatch()) return;
                 previewingBatchRecord = true;
                 showRecord(record);
@@ -955,17 +1032,24 @@ public class MainActivity extends Activity {
     }
 
     private void addBatchAction(LinearLayout actions, String title, boolean highlighted, Runnable action) {
-        TextView button = homeLabel(title, 12, highlighted ? ACCENT : INK2, 650);
+        TextView button = homeLabel(title, 11, highlighted ? ACCENT : INK2, highlighted ? 650 : 600);
         button.setGravity(Gravity.CENTER);
         button.setPadding(dp(10), 0, dp(10), 0);
+        button.setBackground(highlighted ? shape(ACCENT_SOFT, 12) : outlined(12, SURFACE));
         if (highlighted) {
-            button.setBackground(new android.graphics.drawable.InsetDrawable(shape(ACCENT_SOFT, 12), 0, dp(7), 0, dp(7)));
+            Drawable glyph = getDrawable(R.drawable.ic_layers).mutate();
+            glyph.setTint(ACCENT);
+            glyph.setBounds(0, 0, dp(14), dp(14));
+            button.setCompoundDrawablesRelative(glyph, null, null, null);
+            button.setCompoundDrawablePadding(dp(5));
         }
         if (action != null) {
             button.setOnClickListener(v -> action.run());
             pressFeedback(button);
         }
-        actions.addView(button, new LinearLayout.LayoutParams(-2, dp(44)));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(28));
+        params.rightMargin = dp(8);
+        actions.addView(button, params);
     }
 
     private void addCheckedSheetChoice(LinearLayout panel, String title, String detail, int iconRes, boolean selected, Runnable action) {
@@ -2158,13 +2242,15 @@ public class MainActivity extends Activity {
         scroll.addView(body);
         LinearLayout retention = new LinearLayout(this);
         retention.setGravity(Gravity.CENTER_VERTICAL);
-        retention.setPadding(dp(12), dp(10), dp(12), dp(10));
+        retention.setPadding(dp(13), dp(12), dp(13), dp(12));
         retention.setBackground(shape(ACCENT_SOFT, 14));
-        retention.addView(icon(R.drawable.blue_info, ACCENT), new LinearLayout.LayoutParams(dp(17), dp(17)));
+        retention.addView(icon(R.drawable.blue_info, ACCENT), new LinearLayout.LayoutParams(dp(18), dp(18)));
         LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(0, -2, 1);
-        noteParams.leftMargin = dp(8);
-        retention.addView(homeLabel("删除的记录和收藏保留 7 天。", 12, INK, 550), noteParams);
-        body.addView(retention, new LinearLayout.LayoutParams(-1, -2));
+        noteParams.leftMargin = dp(9);
+        retention.addView(homeLabel("删除的记录和收藏保留 7 天，到期自动清除。", 12, INK, 550), noteParams);
+        LinearLayout.LayoutParams retentionParams = new LinearLayout.LayoutParams(-1, -2);
+        retentionParams.bottomMargin = dp(18);
+        body.addView(retention, retentionParams);
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         body.addView(list);
@@ -2186,8 +2272,13 @@ public class MainActivity extends Activity {
                     empty.setOrientation(LinearLayout.VERTICAL);
                     empty.setGravity(Gravity.CENTER_HORIZONTAL);
                     empty.setPadding(0, dp(84), 0, dp(30));
-                    empty.addView(sectionIcon(R.drawable.dialog_trash, ACCENT, ACCENT_SOFT),
-                            new LinearLayout.LayoutParams(dp(64), dp(64)));
+                    ImageView bigIcon = new ImageView(this);
+                    bigIcon.setImageResource(R.drawable.dialog_trash);
+                    bigIcon.setColorFilter(ACCENT);
+                    bigIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    bigIcon.setPadding(dp(19), dp(19), dp(19), dp(19));
+                    bigIcon.setBackground(shape(ACCENT_SOFT, 20));
+                    empty.addView(bigIcon, new LinearLayout.LayoutParams(dp(72), dp(72)));
                     TextView title = homeLabel("回收站为空", 18, INK, 750);
                     title.setPadding(0, dp(12), 0, dp(4));
                     empty.addView(title);
@@ -2197,6 +2288,24 @@ public class MainActivity extends Activity {
                 }
                 addRecycleSection(list, entries, true, now);
                 addRecycleSection(list, entries, false, now);
+                TextView clear = homeLabel("清空回收站", 13, DANGER, 650);
+                clear.setGravity(Gravity.CENTER);
+                clear.setBackground(outlined(12, SURFACE));
+                centerButtonIcon(clear, R.drawable.dialog_trash, DANGER, 17);
+                clear.setOnClickListener(v -> showConfirmation(R.drawable.dialog_trash, true, "清空回收站？",
+                        "将永久删除回收站里的全部 " + entries.size() + " 项内容，无法恢复。", "取消", "清空", null, () ->
+                        worker.execute(() -> {
+                            for (RecycleBin.Entry entry : entries) {
+                                try { recycleBin.discard(entry); } catch (Exception ignored) { }
+                            }
+                            runOnUiThread(() -> {
+                                if (showingRecycleBin) { loadRecycleBin(list); showTopNotice("回收站已清空"); }
+                            });
+                        })));
+                pressFeedback(clear);
+                LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(-1, dp(44));
+                clearParams.topMargin = dp(4);
+                list.addView(clear, clearParams);
             });
         });
     }
@@ -2205,7 +2314,19 @@ public class MainActivity extends Activity {
         LinearLayout section = null;
         for (RecycleBin.Entry entry : entries) {
             if (entry.record != records) continue;
-            if (section == null) section = addSettingsSection(list, records ? "提取记录" : "收藏素材");
+            if (section == null) {
+                TextView label = homeLabel(records ? "提取记录" : "收藏素材", 13, INK2, 700);
+                LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(-1, -2);
+                labelParams.setMargins(dp(2), 0, dp(2), dp(9));
+                list.addView(label, labelParams);
+                section = new LinearLayout(this);
+                section.setOrientation(LinearLayout.VERTICAL);
+                section.setBackground(card(15));
+                section.setPadding(dp(12), dp(4), dp(12), dp(4));
+                LinearLayout.LayoutParams sectionParams = new LinearLayout.LayoutParams(-1, -2);
+                sectionParams.bottomMargin = dp(18);
+                list.addView(section, sectionParams);
+            }
             boolean locked = !recyclePin(entry).isEmpty();
             String title = recycleTitle(entry, locked);
             long days = (entry.expiresAt - now + RecycleBin.DAY - 1) / RecycleBin.DAY;
@@ -2218,12 +2339,37 @@ public class MainActivity extends Activity {
             if (days <= 1) detail.setSpan(new android.text.style.ForegroundColorSpan(DANGER), remaining,
                     detail.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             detail.append(" · 点击预览");
-            TextView restore = homeLabel("恢复", 12, INK, 750);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(11), 0, dp(11));
+            row.addView(recycleCover(entry, locked), new LinearLayout.LayoutParams(dp(46), dp(46)));
+            LinearLayout words = new LinearLayout(this);
+            words.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams wordsParams = new LinearLayout.LayoutParams(0, -2, 1);
+            wordsParams.setMargins(dp(11), 0, dp(11), 0);
+            TextView name = homeLabel(title, 13, INK, 700);
+            name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            words.addView(name);
+            TextView meta = homeLabel("", 11, INK2, 450);
+            meta.setText(detail);
+            meta.setSingleLine(true);
+            meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            meta.setPadding(0, dp(3), 0, 0);
+            words.addView(meta);
+            row.addView(words, wordsParams);
+            TextView restore = homeLabel("恢复", 12, ACCENT, 700);
             restore.setGravity(Gravity.CENTER);
-            restore.setPadding(dp(9), dp(5), dp(9), dp(5));
-            restore.setMinHeight(dp(44));
+            restore.setPadding(dp(12), 0, dp(12), 0);
+            restore.setMinHeight(dp(34));
             restore.setBackground(shape(ACCENT_SOFT, 9));
-            LinearLayout row = settingsSectionRow(recycleCover(entry, locked), title, detail, restore);
+            Drawable retry = getDrawable(R.drawable.ic_restore).mutate();
+            retry.setTint(ACCENT);
+            retry.setBounds(0, 0, dp(15), dp(15));
+            restore.setCompoundDrawablesRelative(retry, null, null, null);
+            restore.setCompoundDrawablePadding(dp(5));
+            row.addView(restore, new LinearLayout.LayoutParams(-2, -2));
             row.setOnClickListener(v -> verifyRecycleAccess(entry, () -> previewRecycleEntry(entry, list)));
             restore.setOnClickListener(v -> confirmRecycleRestore(entry, title, list));
             restore.setContentDescription("恢复 " + title);
@@ -2242,9 +2388,24 @@ public class MainActivity extends Activity {
     }
 
     private View recycleCover(RecycleBin.Entry entry, boolean locked) {
-        if (entry.record || locked) return sectionIcon(entry.record ? R.drawable.blue_history : R.drawable.blue_lock,
-                ACCENT, ACCENT_SOFT);
-        return recordCover(new Media(entry.payload, "", "image/*", "", "", null, false));
+        if (entry.record || locked) {
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(entry.record ? R.drawable.blue_history : R.drawable.blue_lock);
+            icon.setColorFilter(ACCENT);
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            icon.setPadding(dp(12), dp(12), dp(12), dp(12));
+            icon.setBackground(shape(ACCENT_SOFT, 11));
+            icon.setClipToOutline(true);
+            return icon;
+        }
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackground(shape(TRACK, 11));
+        frame.setClipToOutline(true);
+        View inner = recordCover(new Media(entry.payload, "", "image/*", "", "", null, false));
+        FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(dp(38), dp(38));
+        ip.gravity = Gravity.CENTER;
+        frame.addView(inner, ip);
+        return frame;
     }
 
     private String recyclePin(RecycleBin.Entry entry) {
@@ -4290,34 +4451,77 @@ public class MainActivity extends Activity {
             return;
         }
         android.app.Dialog dialog = new android.app.Dialog(this);
-        LinearLayout panel = sheetPanel("合并提取记录", "选择同一平台的记录，生成汇总记录并去除重复素材。");
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(18), dp(8), dp(18), dp(30));
+        GradientDrawable sheetBg = shape(SURFACE, 0);
+        float sc = dp(22);
+        sheetBg.setCornerRadii(new float[]{sc, sc, sc, sc, 0, 0, 0, 0});
+        panel.setBackground(sheetBg);
+        View grabber = new View(this);
+        grabber.setBackground(shape(LINE, 4));
+        LinearLayout.LayoutParams grabParams = new LinearLayout.LayoutParams(dp(40), dp(4));
+        grabParams.gravity = Gravity.CENTER_HORIZONTAL;
+        grabParams.topMargin = dp(4);
+        grabParams.bottomMargin = dp(12);
+        panel.addView(grabber, grabParams);
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.TOP);
+        LinearLayout headWords = new LinearLayout(this);
+        headWords.setOrientation(LinearLayout.VERTICAL);
+        headWords.addView(homeLabel("合并提取记录", 18, INK, 750));
+        TextView sub = homeLabel("选择同一平台的记录，生成汇总记录并去除重复素材。", 12, INK2, 450);
+        sub.setPadding(0, dp(5), 0, 0);
+        headWords.addView(sub);
+        head.addView(headWords, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageView close = new ImageView(this);
+        close.setImageResource(R.drawable.dialog_close);
+        close.setColorFilter(INK2);
+        close.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        close.setPadding(dp(7), dp(7), dp(7), dp(7));
+        close.setBackground(shape(TRACK, 9));
+        close.setOnClickListener(v -> dismissCardDialog(dialog, null));
+        pressFeedback(close);
+        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(dp(32), dp(32));
+        closeParams.leftMargin = dp(10);
+        head.addView(close, closeParams);
+        LinearLayout.LayoutParams headParams = new LinearLayout.LayoutParams(-1, -2);
+        headParams.bottomMargin = dp(14);
+        panel.addView(head, headParams);
         EditText search = mediaSourceSearch("搜索要合并的记录");
-        panel.addView(search, new LinearLayout.LayoutParams(-1, dp(44)));
+        LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(-1, dp(44));
+        searchParams.bottomMargin = dp(13);
+        panel.addView(search, searchParams);
         ScrollView scroll = dialogScroll();
         panel.addView(scroll);
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
         ArrayList<ScanRecord> selected = new ArrayList<>();
+        TextView count = homeLabel("已选 0 条", 13, INK2, 650);
+        Runnable updateCount = () -> count.setText("已选 " + selected.size() + " 条");
         for (ScanRecord record : records) {
             if (!matchesRecordPlatform(record)) continue;
-            android.widget.CheckBox choice = new android.widget.CheckBox(this);
-            choice.setText((record.caption.isEmpty() ? record.link : record.caption) + " · " + record.items.size() + " 项");
-            choice.setTextColor(INK);
-            choice.setPadding(dp(8), dp(8), dp(8), dp(8));
-            choice.setOnCheckedChangeListener((button, checked) -> {
-                if (checked) selected.add(record);
-                else selected.remove(record);
-            });
-            list.addView(choice);
+            LinearLayout card = mergeRecordCard(record, selected, updateCount);
+            LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+            cardParams.topMargin = dp(9);
+            list.addView(card, cardParams);
         }
         onMediaSearchChanged(search, () -> {
             String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
             for (int i = 0; i < list.getChildCount(); i++) {
-                android.widget.CheckBox choice = (android.widget.CheckBox) list.getChildAt(i);
-                choice.setVisibility(choice.getText().toString().toLowerCase(Locale.ROOT).contains(query) ? View.VISIBLE : View.GONE);
+                View card = list.getChildAt(i);
+                Object tag = card.getTag();
+                String text = tag == null ? "" : tag.toString();
+                card.setVisibility(text.contains(query) ? View.VISIBLE : View.GONE);
             }
         });
+        LinearLayout foot = new LinearLayout(this);
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        foot.setPadding(0, dp(14), 0, 0);
+        LinearLayout.LayoutParams countParams = new LinearLayout.LayoutParams(-2, -2);
+        countParams.rightMargin = dp(12);
+        foot.addView(count, countParams);
         Button confirm = dialogButton("合并选中记录", true, false, v -> {
             if (selected.size() < 2) { showTopNotice("请选择至少两条记录"); return; }
             dismissCardDialog(dialog, () -> mergeRecords(selected, "", merged -> {
@@ -4326,8 +4530,80 @@ public class MainActivity extends Activity {
                 showRecords();
             }));
         });
-        panel.addView(confirm);
-        showBottomSheet(dialog, panel);
+        centerButtonIcon(confirm, R.drawable.ic_merge, Color.WHITE, 18);
+        foot.addView(confirm, new LinearLayout.LayoutParams(0, dp(46), 1));
+        View footDivider = new View(this);
+        footDivider.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(-1, 1);
+        dividerParams.topMargin = dp(15);
+        panel.addView(footDivider, dividerParams);
+        LinearLayout.LayoutParams footParams = new LinearLayout.LayoutParams(-1, -2);
+        panel.addView(foot, footParams);
+        presentBottomSheet(dialog, panel);
+    }
+
+    // 合并弹窗里的可选记录卡：封面 + 标题 + 平台/素材数/日期 + 圆形勾选指示，选中描蓝边铺软底。
+    private LinearLayout mergeRecordCard(ScanRecord record, ArrayList<ScanRecord> selected, Runnable onChange) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(10), dp(12), dp(10));
+        FrameLayout coverFrame = new FrameLayout(this);
+        GradientDrawable coverBg = shape(SURFACE, 10);
+        coverBg.setStroke(dp(1), LINE);
+        coverFrame.setBackground(coverBg);
+        coverFrame.setClipToOutline(true);
+        View inner = record.items.isEmpty()
+                ? sectionIcon(R.drawable.blue_history, ACCENT, ACCENT_SOFT)
+                : recordCover(record.items.get(0));
+        FrameLayout.LayoutParams innerParams = new FrameLayout.LayoutParams(dp(38), dp(38));
+        innerParams.gravity = Gravity.CENTER;
+        coverFrame.addView(inner, innerParams);
+        row.addView(coverFrame, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams wordsParams = new LinearLayout.LayoutParams(0, -2, 1);
+        wordsParams.setMargins(dp(11), 0, dp(8), 0);
+        row.addView(words, wordsParams);
+        String title = record.caption.isEmpty() ? record.link.replaceFirst("^https://", "") : record.caption;
+        TextView name = homeLabel(title, 13, INK, 700);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        words.addView(name);
+        String date = new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(new java.util.Date(record.createdAt));
+        String meta = BatchExtraction.PLATFORMS[recordPlatform(record)] + " · " + record.items.size() + " 项 · " + date;
+        TextView description = homeLabel(meta, 11, INK2, 450);
+        description.setPadding(0, dp(2), 0, 0);
+        description.setSingleLine(true);
+        description.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        words.addView(description);
+        ImageView pick = new ImageView(this);
+        pick.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        pick.setPadding(dp(4), dp(4), dp(4), dp(4));
+        row.addView(pick, new LinearLayout.LayoutParams(dp(23), dp(23)));
+        row.setTag((title + " " + meta).toLowerCase(Locale.ROOT));
+        Runnable refresh = () -> {
+            boolean on = selected.contains(record);
+            GradientDrawable background = on ? shape(ACCENT_SOFT, 14) : shape(BG, 14);
+            background.setStroke(dp(1), on ? ACCENT : LINE);
+            row.setBackground(background);
+            if (on) {
+                pick.setImageResource(R.drawable.extract_check);
+                pick.setImageTintList(ColorStateList.valueOf(android.graphics.Color.WHITE));
+                pick.setBackground(shape(ACCENT, 12));
+            } else {
+                pick.setImageDrawable(null);
+                pick.setBackground(outlined(12, SURFACE));
+            }
+        };
+        refresh.run();
+        row.setOnClickListener(v -> {
+            if (selected.contains(record)) selected.remove(record);
+            else selected.add(record);
+            refresh.run();
+            onChange.run();
+        });
+        pressFeedback(row);
+        return row;
     }
 
     private java.util.LinkedHashMap<String, ArrayList<ScanRecord>> pendingMergeGroups() {
@@ -4860,6 +5136,33 @@ public class MainActivity extends Activity {
         button.setBackground(shape(primary ? (destructive ? Color.parseColor(darkMode ? "#DF5869" : "#D94855") : ACCENT) : TRACK, 12));
         pressFeedback(button);
         return button;
+    }
+
+    private void centerButtonIcon(TextView button, int iconRes, int tint, int sizeDp) {
+        Drawable glyph = getDrawable(iconRes).mutate();
+        glyph.setTint(tint);
+        glyph.setBounds(0, 0, dp(sizeDp), dp(sizeDp));
+        final String text = button.getText().toString();
+        android.text.SpannableString label = new android.text.SpannableString("  " + text);
+        // ImageSpan 默认按字体行盒居中，中文字形墨迹偏下，图标会显得比文字高；
+        // 这里把图标中心对齐到文字实际墨迹中心，保证图标与文字同一水平线。
+        android.text.style.ImageSpan span = new android.text.style.ImageSpan(glyph, android.text.style.ImageSpan.ALIGN_CENTER) {
+            @Override public void draw(android.graphics.Canvas canvas, CharSequence txt, int s, int e,
+                                       float x, int top, int y, int bottom, android.graphics.Paint paint) {
+                android.graphics.Rect ink = new android.graphics.Rect();
+                paint.getTextBounds(text, 0, text.length(), ink);
+                float dy = y + (ink.top + ink.bottom) / 2f - (top + bottom) / 2f;
+                canvas.save();
+                canvas.translate(0, dy);
+                super.draw(canvas, txt, s, e, x, top, y, bottom, paint);
+                canvas.restore();
+            }
+        };
+        label.setSpan(span, 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        button.setIncludeFontPadding(false);
+        button.setPadding(button.getPaddingLeft(), 0, button.getPaddingRight(), 0);
+        button.setGravity(Gravity.CENTER);
+        button.setText(label);
     }
 
     private void showConfirmation(int iconRes, boolean destructive, String title, String message,
