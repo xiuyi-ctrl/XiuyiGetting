@@ -65,7 +65,7 @@ powershell -File design\redesign-3.0\render.ps1 -Only home # 只重出首页
 
 ## 已接入代码
 
-四个界面已落到 `MainActivity.java`，构建并在模拟器（Android 16 / 1080×2400）上验证通过，四屏截图见 `png/device-*.png`。
+四个界面已落到 `MainActivity.java`，并在 Android 16 模拟器上完成验证。界面布局见 [设计预览](preview.html)。
 
 - **设计令牌**：`SURFACE / LINE / INK / INK2 / INK3 / ACCENT / ACCENT_SOFT / TRACK / DANGER`，配套 `card(radius)`、`outlined(radius, color)`、`segment(text, type, parent)` 三个通用构造。
 - **首页**：布局、配色、字号全部不变，只替换 6 个 drawable。

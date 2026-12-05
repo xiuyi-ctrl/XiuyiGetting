@@ -13,3 +13,8 @@ local.properties
 *.keystore
 *.jks
 design/**/*.log
+
+# Local emulator captures and verification screenshots.
+/design/merge-fix/
+/design/records-blue-v1/device-*.png
+/design/redesign-3.0/local-captures/
