@@ -142,6 +142,7 @@ public class MainActivity extends Activity {
     private int mergeRetryCount;
     private int backupScope = 2; // 0 records, 1 favorites, 2 both
     private String backupGroup;
+    private ArrayList<String> backupSelectedGroups;
     private boolean backupEncrypted;
     private boolean backupIncludePrivate;
     private boolean backupMaterialsOnly;
@@ -478,6 +479,7 @@ public class MainActivity extends Activity {
             favoriteImportGroup = state.getString("favoriteImportGroup");
             backupScope = state.getInt("backupScope", 2);
             backupGroup = state.getString("backupGroup");
+            backupSelectedGroups = state.getStringArrayList("backupSelectedGroups");
             backupEncrypted = state.getBoolean("backupEncrypted");
             backupIncludePrivate = state.getBoolean("backupIncludePrivate");
             backupMaterialsOnly = state.getBoolean("backupMaterialsOnly");
@@ -511,6 +513,7 @@ public class MainActivity extends Activity {
         state.putParcelableArrayList("pendingSharedMedia", pendingSharedMedia);
         state.putInt("backupScope", backupScope);
         state.putString("backupGroup", backupGroup);
+        state.putStringArrayList("backupSelectedGroups", backupSelectedGroups);
         state.putBoolean("backupEncrypted", backupEncrypted);
         state.putBoolean("backupIncludePrivate", backupIncludePrivate);
         state.putBoolean("backupMaterialsOnly", backupMaterialsOnly);
@@ -2234,7 +2237,7 @@ public class MainActivity extends Activity {
         resetPages();
         showingRecycleBin = true;
         LinearLayout root = pageRoot();
-        header(root, "回收站", true, this::showMy);
+        LinearLayout toolbar = header(root, "回收站", true, this::showMy);
         ScrollView scroll = new ScrollView(this);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout body = new LinearLayout(this);
@@ -2255,65 +2258,119 @@ public class MainActivity extends Activity {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         body.addView(list);
+        RecycleScreen screen = new RecycleScreen(list, toolbar, root);
         presentSecondary(root);
-        loadRecycleBin(list);
+        loadRecycleBin(screen);
     }
 
-    private void loadRecycleBin(LinearLayout list) {
-        list.removeAllViews();
+    private final class RecycleScreen {
+        final LinearLayout list, actions;
+        final Button select, restore, delete;
+        final ArrayList<RecycleBin.Entry> entries = new ArrayList<>();
+        final HashSet<RecycleBin.Entry> selected = new HashSet<>();
+        boolean selecting;
+
+        RecycleScreen(LinearLayout list, LinearLayout toolbar, LinearLayout root) {
+            this.list = list;
+            select = shareButton("多选", v -> {
+                if (recordTransferBusy) return;
+                selecting = !selecting;
+                selected.clear();
+                renderRecycleEntries(this);
+            });
+            toolbar.addView(select, new LinearLayout.LayoutParams(dp(76), dp(36)));
+            actions = new LinearLayout(MainActivity.this);
+            actions.setPadding(dp(18), dp(8), dp(18), dp(12));
+            actions.setBackgroundColor(SURFACE);
+            root.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+            restore = dialogButton("全部恢复", true, false, v -> confirmRecycleAction(this, selectedEntries(), true, !selecting));
+            delete = dialogButton("全部删除", false, true, v -> confirmRecycleAction(this, selectedEntries(), false, !selecting));
+            delete.setTextColor(DANGER);
+            for (Button button : new Button[]{restore, delete}) {
+                button.setGravity(Gravity.CENTER);
+                button.setIncludeFontPadding(false);
+            }
+            actions.addView(restore, new LinearLayout.LayoutParams(0, dp(44), 1));
+            LinearLayout.LayoutParams deleteParams = new LinearLayout.LayoutParams(0, dp(44), 1);
+            deleteParams.leftMargin = dp(8);
+            actions.addView(delete, deleteParams);
+            updateActions();
+        }
+
+        ArrayList<RecycleBin.Entry> selectedEntries() {
+            ArrayList<RecycleBin.Entry> result = new ArrayList<>(entries);
+            if (selecting) result.retainAll(selected);
+            return result;
+        }
+
+        void updateActions() {
+            select.setVisibility(entries.isEmpty() ? View.GONE : View.VISIBLE);
+            select.setText(selecting ? "完成" : "多选");
+            actions.setVisibility(entries.isEmpty() ? View.GONE : View.VISIBLE);
+            int count = selected.size();
+            restore.setText(selecting ? "恢复（" + count + "）" : "全部恢复");
+            delete.setText(selecting ? "删除（" + count + "）" : "全部删除");
+            boolean enabled = !selecting || count > 0;
+            restore.setEnabled(enabled);
+            delete.setEnabled(enabled);
+            restore.setAlpha(enabled ? 1f : 0.45f);
+            delete.setAlpha(enabled ? 1f : 0.45f);
+        }
+    }
+
+    private void loadRecycleBin(RecycleScreen screen) {
+        LinearLayout list = screen.list;
         list.addView(homeLabel("正在读取回收站…", 14, INK2, 450));
         worker.execute(() -> {
-            long now = System.currentTimeMillis();
-            ArrayList<RecycleBin.Entry> entries = recycleBin.entries(now);
+            ArrayList<RecycleBin.Entry> entries = recycleBin.entries(System.currentTimeMillis());
             runOnUiThread(() -> {
                 if (!showingRecycleBin || !list.isAttachedToWindow()) return;
-                list.removeAllViews();
-                if (entries.isEmpty()) {
-                    LinearLayout empty = new LinearLayout(this);
-                    empty.setOrientation(LinearLayout.VERTICAL);
-                    empty.setGravity(Gravity.CENTER_HORIZONTAL);
-                    empty.setPadding(0, dp(84), 0, dp(30));
-                    ImageView bigIcon = new ImageView(this);
-                    bigIcon.setImageResource(R.drawable.dialog_trash);
-                    bigIcon.setColorFilter(ACCENT);
-                    bigIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                    bigIcon.setPadding(dp(19), dp(19), dp(19), dp(19));
-                    bigIcon.setBackground(shape(ACCENT_SOFT, 20));
-                    empty.addView(bigIcon, new LinearLayout.LayoutParams(dp(72), dp(72)));
-                    TextView title = homeLabel("回收站为空", 18, INK, 750);
-                    title.setPadding(0, dp(12), 0, dp(4));
-                    empty.addView(title);
-                    empty.addView(homeLabel("最近没有可恢复的记录或收藏。", 12, INK2, 450));
-                    list.addView(empty, new LinearLayout.LayoutParams(-1, -2));
-                    return;
-                }
-                addRecycleSection(list, entries, true, now);
-                addRecycleSection(list, entries, false, now);
-                TextView clear = homeLabel("清空回收站", 13, DANGER, 650);
-                clear.setGravity(Gravity.CENTER);
-                clear.setBackground(outlined(12, SURFACE));
-                centerButtonIcon(clear, R.drawable.dialog_trash, DANGER, 17);
-                clear.setOnClickListener(v -> showConfirmation(R.drawable.dialog_trash, true, "清空回收站？",
-                        "将永久删除回收站里的全部 " + entries.size() + " 项内容，无法恢复。", "取消", "清空", null, () ->
-                        worker.execute(() -> {
-                            for (RecycleBin.Entry entry : entries) {
-                                try { recycleBin.discard(entry); } catch (Exception ignored) { }
-                            }
-                            runOnUiThread(() -> {
-                                if (showingRecycleBin) { loadRecycleBin(list); showTopNotice("回收站已清空"); }
-                            });
-                        })));
-                pressFeedback(clear);
-                LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(-1, dp(44));
-                clearParams.topMargin = dp(4);
-                list.addView(clear, clearParams);
+                replaceRecycleEntries(screen, entries);
             });
         });
     }
 
-    private void addRecycleSection(LinearLayout list, ArrayList<RecycleBin.Entry> entries, boolean records, long now) {
+    private void replaceRecycleEntries(RecycleScreen screen, List<RecycleBin.Entry> entries) {
+        // Replace rows in one layout pass so the ScrollView keeps its offset and clamps at the new bottom.
+        screen.entries.clear();
+        screen.entries.addAll(entries);
+        screen.selected.clear();
+        screen.selecting = false;
+        renderRecycleEntries(screen);
+    }
+
+    private void renderRecycleEntries(RecycleScreen screen) {
+        LinearLayout list = screen.list;
+        list.removeAllViews();
+        screen.updateActions();
+        if (screen.entries.isEmpty()) {
+            LinearLayout empty = new LinearLayout(this);
+            empty.setOrientation(LinearLayout.VERTICAL);
+            empty.setGravity(Gravity.CENTER_HORIZONTAL);
+            empty.setPadding(0, dp(84), 0, dp(30));
+            ImageView bigIcon = new ImageView(this);
+            bigIcon.setImageResource(R.drawable.dialog_trash);
+            bigIcon.setColorFilter(ACCENT);
+            bigIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            bigIcon.setPadding(dp(19), dp(19), dp(19), dp(19));
+            bigIcon.setBackground(shape(ACCENT_SOFT, 20));
+            empty.addView(bigIcon, new LinearLayout.LayoutParams(dp(72), dp(72)));
+            TextView title = homeLabel("回收站为空", 18, INK, 750);
+            title.setPadding(0, dp(12), 0, dp(4));
+            empty.addView(title);
+            empty.addView(homeLabel("最近没有可恢复的记录或收藏。", 12, INK2, 450));
+            list.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            return;
+        }
+        long now = System.currentTimeMillis();
+        addRecycleSection(screen, true, now);
+        addRecycleSection(screen, false, now);
+    }
+
+    private void addRecycleSection(RecycleScreen screen, boolean records, long now) {
+        LinearLayout list = screen.list;
         LinearLayout section = null;
-        for (RecycleBin.Entry entry : entries) {
+        for (RecycleBin.Entry entry : screen.entries) {
             if (entry.record != records) continue;
             if (section == null) {
                 TextView label = homeLabel(records ? "提取记录" : "收藏素材", 13, INK2, 700);
@@ -2330,7 +2387,7 @@ public class MainActivity extends Activity {
             }
             boolean locked = !recyclePin(entry).isEmpty();
             String title = recycleTitle(entry, locked);
-            long days = (entry.expiresAt - now + RecycleBin.DAY - 1) / RecycleBin.DAY;
+            long days = Math.max(0, (entry.expiresAt - now + RecycleBin.DAY - 1) / RecycleBin.DAY);
             String prefix = entry.record ? entry.data.optString("platform")
                     : locked ? "需验证密码" : groupName(entry.data.optString("group"));
             android.text.SpannableStringBuilder detail = new android.text.SpannableStringBuilder();
@@ -2339,7 +2396,7 @@ public class MainActivity extends Activity {
             detail.append("剩余 ").append(String.valueOf(days)).append(" 天");
             if (days <= 1) detail.setSpan(new android.text.style.ForegroundColorSpan(DANGER), remaining,
                     detail.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            detail.append(" · 点击预览");
+            if (!screen.selecting) detail.append(" · 点击预览");
 
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -2360,20 +2417,38 @@ public class MainActivity extends Activity {
             meta.setPadding(0, dp(3), 0, 0);
             words.addView(meta);
             row.addView(words, wordsParams);
-            TextView restore = homeLabel("恢复", 12, ACCENT, 700);
-            restore.setGravity(Gravity.CENTER);
-            restore.setPadding(dp(12), 0, dp(12), 0);
-            restore.setMinHeight(dp(34));
-            restore.setBackground(shape(ACCENT_SOFT, 9));
-            Drawable retry = getDrawable(R.drawable.ic_restore).mutate();
-            retry.setTint(ACCENT);
-            retry.setBounds(0, 0, dp(15), dp(15));
-            restore.setCompoundDrawablesRelative(retry, null, null, null);
-            restore.setCompoundDrawablePadding(dp(5));
-            row.addView(restore, new LinearLayout.LayoutParams(-2, -2));
-            row.setOnClickListener(v -> verifyRecycleAccess(entry, () -> previewRecycleEntry(entry, list)));
-            restore.setOnClickListener(v -> confirmRecycleRestore(entry, title, list));
-            restore.setContentDescription("恢复 " + title);
+            if (screen.selecting) {
+                android.widget.CheckBox check = new android.widget.CheckBox(this);
+                check.setContentDescription("选择 " + title);
+                check.setChecked(screen.selected.contains(entry));
+                check.setOnCheckedChangeListener((button, checked) -> {
+                    if (checked) screen.selected.add(entry);
+                    else screen.selected.remove(entry);
+                    screen.updateActions();
+                });
+                row.addView(check, new LinearLayout.LayoutParams(-2, dp(44)));
+                row.setOnClickListener(v -> check.toggle());
+            } else {
+                TextView restore = homeLabel("恢复", 12, ACCENT, 700);
+                restore.setGravity(Gravity.CENTER);
+                restore.setPadding(dp(12), 0, dp(12), 0);
+                restore.setMinHeight(dp(34));
+                restore.setBackground(shape(ACCENT_SOFT, 9));
+                Drawable retry = getDrawable(R.drawable.ic_restore).mutate();
+                retry.setTint(ACCENT);
+                retry.setBounds(0, 0, dp(15), dp(15));
+                restore.setCompoundDrawablesRelative(retry, null, null, null);
+                restore.setCompoundDrawablePadding(dp(5));
+                row.addView(restore, new LinearLayout.LayoutParams(-2, -2));
+                row.setOnClickListener(v -> verifyRecycleAccess(entry, () -> previewRecycleEntry(entry, list)));
+                restore.setOnClickListener(v -> confirmRecycleRestore(entry, title, screen));
+                restore.setContentDescription("恢复 " + title);
+                ImageView delete = icon(R.drawable.dialog_trash, DANGER);
+                delete.setPadding(dp(10), dp(10), dp(10), dp(10));
+                delete.setContentDescription("永久删除 " + title);
+                delete.setOnClickListener(v -> confirmRecycleAction(screen, Collections.singletonList(entry), false, false));
+                row.addView(delete, new LinearLayout.LayoutParams(dp(42), dp(44)));
+            }
             pressFeedback(row);
             if (section.getChildCount() != 0) section.addView(rowDivider());
             section.addView(row);
@@ -2459,7 +2534,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void confirmRecycleRestore(RecycleBin.Entry entry, String title, LinearLayout list) {
+    private void confirmRecycleRestore(RecycleBin.Entry entry, String title, RecycleScreen screen) {
         if (recordTransferBusy) return;
         String group = entry.data.optString("group");
         String pin = recyclePin(entry);
@@ -2473,55 +2548,119 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
             params.topMargin = dp(12);
             panel.addView(summary, params);
-            dialogActions(dialog, panel, "取消", "恢复", false, null, () -> restoreRecycleEntry(entry, list));
+            dialogActions(dialog, panel, "取消", "恢复", false, null,
+                    () -> changeRecycleEntries(screen, Collections.singletonList(entry), true));
             if (!pin.isEmpty()) watchPrivateDialog(dialog, false);
             presentBottomSheet(dialog, panel);
         };
         verifyRecycleAccess(entry, confirm);
     }
 
-    private void restoreRecycleEntry(RecycleBin.Entry entry, LinearLayout list) {
+    private void confirmRecycleAction(RecycleScreen screen, List<RecycleBin.Entry> entries, boolean restore, boolean all) {
+        if (recordTransferBusy || entries.isEmpty()) return;
+        java.util.LinkedHashMap<String, RecycleBin.Entry> locked = new java.util.LinkedHashMap<>();
+        for (RecycleBin.Entry entry : entries) {
+            String pin = recyclePin(entry);
+            if (!pin.isEmpty()) locked.putIfAbsent(entry.data.optString("group") + ":" + pin, entry);
+        }
+        int epoch = privateEpoch;
+        verifyRecycleSelection(locked.values().iterator(), () -> {
+            if (!screen.list.isAttachedToWindow() || !showingRecycleBin) return;
+            String action = restore ? "恢复" : "删除";
+            String title = all ? action + "全部项目？" : action + "所选 " + entries.size() + " 项？";
+            if (!restore && !all && entries.size() == 1) title = "永久删除这项内容？";
+            String detail = restore ? "将 " + entries.size() + " 项内容恢复到提取记录或原收藏夹。"
+                    : "将永久删除 " + entries.size() + " 项内容，无法恢复。";
+            android.app.Dialog dialog = new android.app.Dialog(this);
+            LinearLayout panel = dialogPanel(restore ? R.drawable.ic_restore : R.drawable.dialog_trash,
+                    !restore, title, detail);
+            dialogActions(dialog, panel, "取消", restore ? action : "永久删除", !restore, null, () -> {
+                if (!locked.isEmpty() && (!privateForeground || privateEpoch != epoch)) return;
+                changeRecycleEntries(screen, entries, restore);
+            });
+            if (!locked.isEmpty()) watchPrivateDialog(dialog, false);
+            showCardDialog(dialog, panel);
+        });
+    }
+
+    private void verifyRecycleSelection(java.util.Iterator<RecycleBin.Entry> locked, Runnable verified) {
+        if (locked.hasNext()) verifyRecycleAccess(locked.next(), () -> verifyRecycleSelection(locked, verified));
+        else verified.run();
+    }
+
+    private File recycleRestoreTarget(RecycleBin.Entry entry) {
+        if (!entry.record) return new File(new File(getFilesDir(), "favorites"), entry.name);
+        return entry.data.optBoolean("legacy") ? new File(getFilesDir(), "media") : new File(recordsFolder(), entry.name);
+    }
+
+    private void changeRecycleEntries(RecycleScreen screen, List<RecycleBin.Entry> entries, boolean restore) {
         if (recordTransferBusy) return;
         recordTransferBusy = true;
-        boolean legacy = entry.record && entry.data.optBoolean("legacy");
-        File target = entry.record ? legacy ? new File(getFilesDir(), "media") : new File(recordsFolder(), entry.name)
-                : new File(new File(getFilesDir(), "favorites"), entry.name);
+        String action = restore ? "恢复" : "删除";
+        android.app.Dialog progress = backupProgress("正在" + action + "…", "正在处理 " + entries.size() + " 项");
         worker.execute(() -> {
-            try {
-                recycleBin.restore(entry, target);
-                ArrayList<ScanRecord> restored = entry.record
-                        ? readRecords(new HashSet<>(Collections.singletonList(legacy ? "legacy" : entry.name))) : null;
-                if (restored != null) restored.removeIf(record -> !target.equals(record.folder));
-                runOnUiThread(() -> {
-                    recordTransferBusy = false;
-                    if (entry.record) {
-                        pendingRecordDeletions.removeIf(deletion -> entry.container.equals(deletion.entry.container));
-                        refreshRecordUndoNotice();
-                        for (ScanRecord record : restored) restoreRecordListEntry(record);
+            ArrayList<RecycleBin.Entry> completed = new ArrayList<>();
+            java.util.HashMap<String, File> recordTargets = new java.util.HashMap<>();
+            String failure = "";
+            for (RecycleBin.Entry entry : entries) {
+                File target = restore ? recycleRestoreTarget(entry) : null;
+                try {
+                    if (restore) {
+                        recycleBin.restore(entry, target);
+                        if (entry.record) recordTargets.put(entry.data.optBoolean("legacy") ? "legacy" : entry.name, target);
                     } else {
-                        String hash = favoriteFileHash(target);
+                        recycleBin.discard(entry);
+                        if (entry.container.exists()) throw new java.io.IOException("回收目录未能移除");
+                    }
+                    completed.add(entry);
+                } catch (java.io.IOException | org.json.JSONException error) {
+                    if (failure.isEmpty()) failure = target != null && target.exists()
+                            ? "原位置已有同一项，回收站里的副本仍会保留。"
+                            : System.currentTimeMillis() >= entry.expiresAt ? "有项目已超过 7 天的保留期限。"
+                            : "部分文件暂时无法处理，请稍后重试。";
+                }
+            }
+            ArrayList<ScanRecord> restoredRecords = recordTargets.isEmpty()
+                    ? new ArrayList<>() : readRecords(new HashSet<>(recordTargets.keySet()));
+            restoredRecords.removeIf(record -> !record.folder.equals(recordTargets.get(record.id)));
+            ArrayList<RecycleBin.Entry> remainingEntries = recycleBin.entries(System.currentTimeMillis());
+            String errorDetail = failure;
+            runOnUiThread(() -> {
+                if (!finishBackupProgress(progress)) return;
+                HashSet<File> handledRecords = new HashSet<>();
+                boolean restoredFavorites = false;
+                for (RecycleBin.Entry entry : completed) {
+                    if (entry.record) handledRecords.add(entry.container);
+                    else if (restore) {
+                        restoredFavorites = true;
+                        String hash = favoriteFileHash(entry.payload);
                         String group = entry.data.optString("group");
                         if (favoriteGroups.contains(group)) favoriteAssignments.put(hash, group);
                         else favoriteAssignments.remove(hash);
-                        saveFavoriteGroups();
                         try { favoriteSources.put(hash, entry.data.optJSONObject("source")); }
                         catch (org.json.JSONException ignored) { }
-                        saveFavoriteSources();
                     }
-                    if (showingRecycleBin && list.isAttachedToWindow()) loadRecycleBin(list);
-                    else if (showingMy) showMy();
-                    else if (!entry.record && showingFavorites) showFavorites();
-                    showBottomNotice(entry.record ? "已恢复提取记录" : "已恢复收藏素材");
-                });
-            } catch (java.io.IOException error) {
-                runOnUiThread(() -> {
-                    recordTransferBusy = false;
-                    if (showingRecycleBin && list.isAttachedToWindow()) loadRecycleBin(list);
-                    String detail = System.currentTimeMillis() >= entry.expiresAt ? "这项内容已超过 7 天的保留期限。"
-                            : target.exists() ? "原位置已有同一项，回收站里的副本仍会保留。" : "请稍后重试。";
-                    showMessage(R.drawable.record_import, "未能恢复", detail);
-                });
-            }
+                }
+                if (pendingRecordDeletions.removeIf(deletion -> handledRecords.contains(deletion.entry.container)))
+                    refreshRecordUndoNotice();
+                if (!restoredRecords.isEmpty()) {
+                    records.addAll(restoredRecords);
+                    records.sort((a, b) -> Long.compare(b.createdAt, a.createdAt));
+                    refreshRecordList.run();
+                }
+                if (restoredFavorites) {
+                    saveFavoriteGroups();
+                    saveFavoriteSources();
+                }
+                if (showingRecycleBin && screen.list.isAttachedToWindow()) replaceRecycleEntries(screen, remainingEntries);
+                else if (showingMy) showMy();
+                else if (restoredFavorites && showingFavorites) showFavorites();
+                int failed = entries.size() - completed.size();
+                if (failed == 0) showBottomNotice("已" + (restore ? action : "永久删除") + " " + completed.size() + " 项");
+                else showMessage(restore ? R.drawable.ic_restore : R.drawable.dialog_trash,
+                        "有 " + failed + " 项未能" + action,
+                        "已" + action + " " + completed.size() + " 项。\n" + errorDetail);
+            });
         });
     }
 
@@ -2550,40 +2689,104 @@ public class MainActivity extends Activity {
         android.app.Dialog dialog = new android.app.Dialog(this);
         LinearLayout panel = dialogPanel(R.drawable.extract_download, false, "选择备份内容", "收藏备份包含原文件、分组和作品来源。");
         String[] names = {"扫描记录", "收藏表情", "全部"};
-        String[] details = {"记录、扫描进度和提取素材", "备份收藏夹、分组与作品来源", "扫描记录和收藏表情一起备份"};
+        String[] details = {"记录、扫描进度和提取素材", "选择要导出的收藏夹", "扫描记录和收藏表情一起备份"};
         for (int i = 0; i < names.length; i++) {
             int scope = i;
             addMenuCard(panel, scope == 1 ? R.drawable.dialog_heart : R.drawable.dialog_file, names[i], details[i], v ->
                     dismissCardDialog(dialog, () -> {
                         backupScope = scope;
                         backupGroup = null;
+                        backupSelectedGroups = null;
                         backupMaterialsOnly = false;
-                        chooseBackupProtection();
+                        if (scope == 1) chooseBackupFavoriteGroups();
+                        else chooseBackupProtection();
                     }));
         }
         dialogActions(dialog, panel, "取消", null, false, null, null);
         showCardDialog(dialog, panel);
     }
 
+    private void chooseBackupFavoriteGroups() {
+        java.util.HashMap<String, Integer> counts = new java.util.HashMap<>();
+        for (File file : favoriteBackupFiles()) {
+            String group = favoriteAssignments.getOrDefault(favoriteFileHash(file), "");
+            counts.merge(group, 1, Integer::sum);
+        }
+        ArrayList<String> groups = new ArrayList<>(favoriteGroups);
+        groups.add("");
+        groups.removeIf(group -> !counts.containsKey(group));
+        if (groups.isEmpty()) {
+            showTopNotice("暂无可导出的收藏素材");
+            return;
+        }
+
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        LinearLayout panel = sheetPanel("选择导出的收藏夹", "可勾选多个收藏夹，导出时保留分组和作品来源。");
+        ScrollView scroll = dialogScroll();
+        LinearLayout choices = new LinearLayout(this);
+        choices.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(choices);
+        panel.addView(scroll);
+        HashSet<String> selected = new HashSet<>();
+        ArrayList<android.widget.CheckBox> publicChecks = new ArrayList<>();
+        dialogActions(dialog, panel, "取消", "继续", false, null, () -> {
+            backupSelectedGroups = new ArrayList<>(groups);
+            backupSelectedGroups.retainAll(selected);
+            chooseBackupProtection();
+        });
+        LinearLayout actions = (LinearLayout) panel.getChildAt(panel.getChildCount() - 1);
+        Button confirm = (Button) actions.getChildAt(1);
+        Runnable updateConfirm = () -> {
+            confirm.setEnabled(!selected.isEmpty());
+            confirm.setAlpha(selected.isEmpty() ? 0.45f : 1f);
+            confirm.setText(selected.isEmpty() ? "继续" : "继续（" + selected.size() + "）");
+        };
+        for (String group : groups) {
+            String name = groupName(group);
+            boolean locked = privateFavoritePins.containsKey(group);
+            android.widget.CheckBox check = new android.widget.CheckBox(this);
+            check.setContentDescription("选择 " + name);
+            if (!locked) publicChecks.add(check);
+            check.setOnCheckedChangeListener((button, checked) -> {
+                if (checked) selected.add(group);
+                else selected.remove(group);
+                updateConfirm.run();
+            });
+            LinearLayout row = settingsSectionRow(sectionIcon(locked ? R.drawable.blue_lock : R.drawable.blue_folder,
+                    ACCENT, ACCENT_SOFT), name, locked ? "需验证并加密导出" : counts.get(group) + " 项素材", check);
+            row.setOnClickListener(v -> check.toggle());
+            choices.addView(row);
+        }
+        if (!publicChecks.isEmpty()) {
+            Button selectAll = shareButton("全选公开收藏夹", v -> {
+                for (android.widget.CheckBox check : publicChecks) check.setChecked(true);
+            });
+            panel.addView(selectAll, panel.indexOfChild(scroll), new LinearLayout.LayoutParams(-1, dp(36)));
+        }
+        updateConfirm.run();
+        presentBottomSheet(dialog, panel);
+    }
+
     private void chooseBackupProtection() {
         android.app.Dialog dialog = new android.app.Dialog(this);
-        LinearLayout panel = sheetPanel("备份保护", "加密备份使用独立的 6 位数字密码恢复。");
+        ArrayList<String> privateGroups = new ArrayList<>(favoriteGroups);
+        privateGroups.removeIf(group -> !privateFavoritePins.containsKey(group)
+                || (backupSelectedGroups != null && !backupSelectedGroups.contains(group)));
+        boolean selectedPrivate = backupSelectedGroups != null && !privateGroups.isEmpty();
+        LinearLayout panel = sheetPanel("备份保护", selectedPrivate ? "已选私密收藏夹，验证后使用加密备份。"
+                : "加密备份使用独立的 6 位数字密码恢复。");
         android.widget.CheckBox includePrivate = new android.widget.CheckBox(this);
         includePrivate.setText("包含私密收藏夹");
         includePrivate.setTextColor(INK);
-        if (backupScope != 0) panel.addView(includePrivate);
+        if (backupScope != 0 && backupSelectedGroups == null) panel.addView(includePrivate);
         addSheetChoice(panel, "加密备份 · .xiuyibak", "使用 6 位密码保护，在咻咿中恢复", R.drawable.blue_lock, false, () ->
                 dismissCardDialog(dialog, () -> {
                     backupEncrypted = true;
-                    backupIncludePrivate = backupScope != 0 && includePrivate.isChecked();
+                    backupIncludePrivate = selectedPrivate || (backupScope != 0 && includePrivate.isChecked());
                     if (!backupIncludePrivate) pickRecordArchive(true);
-                    else {
-                        ArrayList<String> groups = new ArrayList<>(favoriteGroups);
-                        groups.removeIf(group -> !privateFavoritePins.containsKey(group));
-                        verifyPrivateBackupGroups(groups, 0);
-                    }
+                    else verifyPrivateBackupGroups(privateGroups, 0);
                 }));
-        addSheetChoice(panel, "普通备份 · ZIP", "可解压，也可在咻咿中恢复", R.drawable.dialog_file, false, () ->
+        if (!selectedPrivate) addSheetChoice(panel, "普通备份 · ZIP", "可解压，也可在咻咿中恢复", R.drawable.dialog_file, false, () ->
                 dismissCardDialog(dialog, () -> {
                     backupEncrypted = false;
                     backupIncludePrivate = false;
@@ -2604,14 +2807,22 @@ public class MainActivity extends Activity {
                 () -> verifyPrivateBackupGroups(groups, index + 1));
     }
 
+    private File[] favoriteBackupFiles() {
+        File[] files = new File(getFilesDir(), "favorites").listFiles(file -> file.isFile() && !file.getName().endsWith(".tmp"));
+        return files == null ? new File[0] : files;
+    }
+
+    private boolean includesBackupGroup(String group) {
+        if (backupGroup != null) return backupGroup.equals(group);
+        return (backupSelectedGroups == null || backupSelectedGroups.contains(group == null ? "" : group))
+                && (backupIncludePrivate || !privateFavoritePins.containsKey(group));
+    }
+
     private ArrayList<File> backupFavorites() {
         ArrayList<File> files = new ArrayList<>();
-        File[] saved = new File(getFilesDir(), "favorites").listFiles();
-        if (saved != null) for (File file : saved) {
+        for (File file : favoriteBackupFiles()) {
             String group = favoriteAssignments.get(favoriteFileHash(file));
-            if (file.isFile() && !file.getName().endsWith(".tmp")
-                    && (backupGroup == null ? backupIncludePrivate || !privateFavoritePins.containsKey(group) : backupGroup.equals(group)))
-                files.add(file);
+            if (includesBackupGroup(group)) files.add(file);
         }
         return files;
     }
@@ -2634,6 +2845,7 @@ public class MainActivity extends Activity {
                 dismissCardDialog(dialog, () -> {
                     backupScope = 1;
                     backupGroup = group;
+                    backupSelectedGroups = null;
                     backupMaterialsOnly = false;
                     backupEncrypted = true;
                     backupIncludePrivate = privateFavoritePins.containsKey(group);
@@ -2646,6 +2858,7 @@ public class MainActivity extends Activity {
     private void exportFavoriteGroup(String group, boolean materialsOnly) {
         backupScope = 1;
         backupGroup = group;
+        backupSelectedGroups = null;
         backupMaterialsOnly = materialsOnly;
         backupEncrypted = false;
         backupIncludePrivate = false;
@@ -2754,7 +2967,7 @@ public class MainActivity extends Activity {
         if (backupScope == 1) snapshot.clear();
         List<File> favorites = backupScope != 0 ? backupFavorites() : Collections.emptyList();
         boolean materialsOnly = backupMaterialsOnly;
-        byte[] favoriteMetadata = materialsOnly || favorites.isEmpty() ? null : favoriteBackupMetadata(favorites, backupGroup);
+        byte[] favoriteMetadata = materialsOnly || favorites.isEmpty() ? null : favoriteBackupMetadata(favorites);
         recordTransferBusy = true;
         ExportProgress progress = new ExportProgress("正在导出…", snapshot.size() + favorites.size());
         worker.execute(() -> {
@@ -8817,7 +9030,7 @@ public class MainActivity extends Activity {
         getPreferences(MODE_PRIVATE).edit().putString("favorite_sources", favoriteSources.toString()).apply();
     }
 
-    private byte[] favoriteBackupMetadata(List<File> favorites, String group) {
+    private byte[] favoriteBackupMetadata(List<File> favorites) {
         JSONObject assignments = new JSONObject();
         JSONObject sources = new JSONObject();
         try {
@@ -8827,12 +9040,13 @@ public class MainActivity extends Activity {
                 sources.put(hash, favoriteSources.optJSONObject(hash));
             }
             ArrayList<String> groups = new ArrayList<>(favoriteGroups);
-            if (!backupIncludePrivate) groups.removeIf(privateFavoritePins::containsKey);
-            JSONObject metadata = new JSONObject().put("groups", new JSONArray(group == null ? groups : Collections.singleton(group)))
+            groups.removeIf(group -> !includesBackupGroup(group));
+            List<String> exportedGroups = backupGroup == null ? groups : Collections.singletonList(backupGroup);
+            JSONObject metadata = new JSONObject().put("groups", new JSONArray(exportedGroups))
                     .put("assignments", assignments).put("sources", sources);
             if (backupEncrypted && backupIncludePrivate) {
                 JSONObject pins = new JSONObject();
-                for (String name : group == null ? groups : Collections.singletonList(group))
+                for (String name : exportedGroups)
                     pins.put(name, privateFavoritePins.get(name));
                 metadata.put("privatePins", pins);
             }
