@@ -75,7 +75,7 @@ gradle -p android :app:assembleDebug
 | [`android/`](android/) | Android 应用源码和测试。 |
 | [`desktop/wechat_helper/`](desktop/wechat_helper/) | Windows 微信表情电脑助手及使用说明。 |
 | [`extract_comments.py`](extract_comments.py) | 抖音主评论提取的桌面验证脚本。 |
-| [`design/`](design/) | 已提交的界面设计和素材。 |
+| [`design/`](design/README.md) | 页面、组件与图标设计索引。 |
 
 <details>
 <summary>桌面验证脚本</summary>
