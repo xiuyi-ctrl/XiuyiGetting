@@ -743,12 +743,14 @@ public class MainActivity extends Activity {
             if (links.length() > 0) links.append("\n");
             links.append(clip.getItemAt(0).coerceToText(this));
         });
-        paste.setBackground(outlined(11, SURFACE));
+        paste.setBackground(new android.graphics.drawable.InsetDrawable(outlined(11, SURFACE), 0, dp(1), 0, dp(1)));
         paste.setTextColor(INK2);
+        paste.setGravity(Gravity.CENTER);
+        paste.setIncludeFontPadding(false);
         paste.setMinHeight(0);
         paste.setMinimumHeight(0);
         centerButtonIcon(paste, R.drawable.extract_paste, INK2, 17);
-        LinearLayout.LayoutParams pasteParams = new LinearLayout.LayoutParams(dp(84), dp(42));
+        LinearLayout.LayoutParams pasteParams = new LinearLayout.LayoutParams(dp(84), dp(44));
         pasteParams.rightMargin = dp(9);
         inputActions.addView(paste, pasteParams);
         // 合并勾选：19dp 圆角方框，选中铺蓝底白色对勾（对齐美术稿，不用系统 CheckBox）
@@ -1496,8 +1498,8 @@ public class MainActivity extends Activity {
         return image;
     }
 
-    private View settingsButton() {
-        ImageView button = icon(R.drawable.blue_gear, INK);
+    private View settingsButton(int iconColor) {
+        ImageView button = icon(R.drawable.blue_gear, iconColor);
         button.setPadding(dp(10), dp(10), dp(10), dp(10));
         button.setContentDescription("设置");
         button.setOnClickListener(v -> {
@@ -1521,7 +1523,7 @@ public class MainActivity extends Activity {
             bar.addView(button, new LinearLayout.LayoutParams(dp(36), dp(44)));
         }
         bar.addView(label(title, back ? 19 : 24, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
-        if (!back) bar.addView(settingsButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        if (!back) bar.addView(settingsButton(showingMy ? ACCENT : INK), new LinearLayout.LayoutParams(dp(44), dp(44)));
         return bar;
     }
 
@@ -2065,9 +2067,9 @@ public class MainActivity extends Activity {
         if (latest != null) {
             ScanRecord record = latest;
             boolean resumable = canResume(record);
-            addHomeResume(content, resumable ? "继续上次扫描" : "查看上次扫描",
+            addHomeFeature(content, R.drawable.home_resume, resumable ? "继续上次扫描" : "查看上次扫描",
                     resumable ? "已读 " + record.scanned + " 条评论"
-                            : "已完成 · " + record.items.size() + " 个素材", v -> {
+                            : "已完成 · " + record.items.size() + " 个素材", false, v -> {
                         recordsFromSettings = false;
                         boolean live = isLiveRecord(record);
                         showRecord(record);
@@ -2104,26 +2106,6 @@ public class MainActivity extends Activity {
         view.setIncludeFontPadding(false);
         view.setPadding(0, dp(2), 0, dp(2));
         return view;
-    }
-
-    private void addHomeResume(LinearLayout parent, String name, String detail, View.OnClickListener action) {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(16), dp(10), dp(16), dp(10));
-        row.setBackground(card(15));
-        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, dp(72));
-        rp.topMargin = dp(20);
-        parent.addView(row, rp);
-        row.addView(icon(R.drawable.home_resume, ACCENT), new LinearLayout.LayoutParams(dp(28), dp(28)));
-        LinearLayout words = new LinearLayout(this);
-        words.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, -2, 1);
-        wp.leftMargin = dp(16);
-        row.addView(words, wp);
-        words.addView(homeLabel(name, 17, INK, 700));
-        words.addView(homeLabel(detail, 13, INK2, 400));
-        row.addView(icon(R.drawable.home_chevron, INK2), new LinearLayout.LayoutParams(dp(20), dp(20)));
-        row.setOnClickListener(action);
     }
 
     private void addHomeFeature(LinearLayout content, int platform) {
@@ -2168,6 +2150,10 @@ public class MainActivity extends Activity {
     }
 
     private void addMenuCard(LinearLayout parent, int resource, String name, String detail, View.OnClickListener action) {
+        addMenuCard(parent, resource, INK, name, detail, action);
+    }
+
+    private void addMenuCard(LinearLayout parent, int resource, int iconColor, String name, String detail, View.OnClickListener action) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(14), dp(14), dp(14), dp(14));
@@ -2175,7 +2161,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2);
         rp.topMargin = dp(12);
         parent.addView(row, rp);
-        row.addView(icon(resource, INK), new LinearLayout.LayoutParams(dp(27), dp(27)));
+        row.addView(icon(resource, iconColor), new LinearLayout.LayoutParams(dp(27), dp(27)));
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, -2, 1);
@@ -2225,11 +2211,11 @@ public class MainActivity extends Activity {
         });
         favoriteCount.setOnClickListener(v -> openFavorites(this::showMy));
         recordCount.setOnClickListener(v -> openRecordsFromMy());
-        addMenuCard(page, R.drawable.blue_history, "提取记录", "按平台查看已提取的作品", v -> openRecordsFromMy());
-        addMenuCard(page, R.drawable.extract_download, "导出备份", "扫描记录 · 收藏表情 · 原文件", v -> chooseBackupScope());
-        addMenuCard(page, R.drawable.record_import, "导入备份", "恢复记录和收藏，重复内容自动跳过", v -> pickRecordArchive(false));
-        addMenuCard(page, R.drawable.dialog_trash, "回收站", "恢复 7 天内删除的记录和收藏", v -> showRecycleBin());
-        addMenuCard(page, R.drawable.blue_info, "关于咻咿", "版本信息与使用说明", v -> showAbout());
+        addMenuCard(page, R.drawable.blue_history, ACCENT, "提取记录", "按平台查看已提取的作品", v -> openRecordsFromMy());
+        addMenuCard(page, R.drawable.extract_download, ACCENT, "导出备份", "扫描记录 · 收藏表情 · 原文件", v -> chooseBackupScope());
+        addMenuCard(page, R.drawable.record_import, ACCENT, "导入备份", "恢复记录和收藏，重复内容自动跳过", v -> pickRecordArchive(false));
+        addMenuCard(page, R.drawable.dialog_trash, ACCENT, "回收站", "恢复 7 天内删除的记录和收藏", v -> showRecycleBin());
+        addMenuCard(page, R.drawable.blue_info, ACCENT, "关于咻咿", "版本信息与使用说明", v -> showAbout());
         showMainPage(root, 2);
     }
 
@@ -2267,6 +2253,7 @@ public class MainActivity extends Activity {
         final LinearLayout list, actions;
         final Button select, restore, delete;
         final ArrayList<RecycleBin.Entry> entries = new ArrayList<>();
+        final java.util.HashMap<File, Media> covers = new java.util.HashMap<>();
         final HashSet<RecycleBin.Entry> selected = new HashSet<>();
         boolean selecting;
 
@@ -2323,17 +2310,20 @@ public class MainActivity extends Activity {
         list.addView(homeLabel("正在读取回收站…", 14, INK2, 450));
         worker.execute(() -> {
             ArrayList<RecycleBin.Entry> entries = recycleBin.entries(System.currentTimeMillis());
+            java.util.HashMap<File, Media> covers = readRecycleRecordCovers(entries);
             runOnUiThread(() -> {
                 if (!showingRecycleBin || !list.isAttachedToWindow()) return;
-                replaceRecycleEntries(screen, entries);
+                replaceRecycleEntries(screen, entries, covers);
             });
         });
     }
 
-    private void replaceRecycleEntries(RecycleScreen screen, List<RecycleBin.Entry> entries) {
+    private void replaceRecycleEntries(RecycleScreen screen, List<RecycleBin.Entry> entries, java.util.Map<File, Media> covers) {
         // Replace rows in one layout pass so the ScrollView keeps its offset and clamps at the new bottom.
         screen.entries.clear();
         screen.entries.addAll(entries);
+        screen.covers.clear();
+        screen.covers.putAll(covers);
         screen.selected.clear();
         screen.selecting = false;
         renderRecycleEntries(screen);
@@ -2384,6 +2374,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams sectionParams = new LinearLayout.LayoutParams(-1, -2);
                 sectionParams.bottomMargin = dp(18);
                 list.addView(section, sectionParams);
+                if (records) watchResultThumbnails(section, false);
             }
             boolean locked = !recyclePin(entry).isEmpty();
             String title = recycleTitle(entry, locked);
@@ -2401,7 +2392,10 @@ public class MainActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(0, dp(11), 0, dp(11));
-            row.addView(recycleCover(entry, locked), new LinearLayout.LayoutParams(dp(46), dp(46)));
+            Media cover = screen.covers.get(entry.container);
+            View artwork = cover == null ? recycleCover(entry, locked) : recordImageThumbnail(cover);
+            int size = dp(entry.record ? 68 : 46);
+            row.addView(artwork, new LinearLayout.LayoutParams(size, size));
             LinearLayout words = new LinearLayout(this);
             words.setOrientation(LinearLayout.VERTICAL);
             LinearLayout.LayoutParams wordsParams = new LinearLayout.LayoutParams(0, -2, 1);
@@ -2431,7 +2425,7 @@ public class MainActivity extends Activity {
             } else {
                 TextView restore = homeLabel("恢复", 12, ACCENT, 700);
                 restore.setGravity(Gravity.CENTER);
-                restore.setPadding(dp(12), 0, dp(12), 0);
+                restore.setPadding(dp(10), 0, dp(10), 0);
                 restore.setMinHeight(dp(34));
                 restore.setBackground(shape(ACCENT_SOFT, 9));
                 Drawable retry = getDrawable(R.drawable.ic_restore).mutate();
@@ -2461,6 +2455,52 @@ public class MainActivity extends Activity {
         JSONObject source = entry.data.optJSONObject("source");
         String caption = source == null ? "" : source.optString("caption");
         return caption.isEmpty() ? "收藏素材" : caption;
+    }
+
+    private ResultThumbnail recordImageThumbnail(Media cover) {
+        ResultThumbnail thumbnail = new ResultThumbnail(null, false);
+        thumbnail.setBackground(shape(TRACK, 11));
+        thumbnail.setClipToOutline(true);
+        thumbnail.bind(cover);
+        return thumbnail;
+    }
+
+    private java.util.HashMap<File, Media> readRecycleRecordCovers(List<RecycleBin.Entry> entries) {
+        java.util.HashMap<File, Media> covers = new java.util.HashMap<>();
+        for (RecycleBin.Entry entry : entries) {
+            if (!entry.record) continue;
+            File manifest = new File(entry.payload, "manifest.json");
+            try {
+                if (manifest.isFile()) {
+                    if (manifest.length() > 4 * 1024 * 1024) continue;
+                    JSONObject data = new JSONObject(new String(Files.readAllBytes(manifest.toPath()), StandardCharsets.UTF_8));
+                    JSONArray media = data.getJSONArray("media");
+                    for (int i = 0; i < media.length(); i++) {
+                        JSONObject item = media.optJSONObject(i);
+                        if (item == null || !item.optString("mime").startsWith("image/")) continue;
+                        String name = item.optString("file");
+                        if (!RecordArchive.leaf(name)) continue;
+                        Media cover = readLocalPreviewMedia(new File(entry.payload, name));
+                        if (cover != null && cover.mime.startsWith("image/")) {
+                            covers.put(entry.container, cover);
+                            break;
+                        }
+                    }
+                } else if (entry.data.optBoolean("legacy")) {
+                    File[] files = entry.payload.listFiles(File::isFile);
+                    if (files == null) continue;
+                    java.util.Arrays.sort(files, java.util.Comparator.comparing(File::getName));
+                    for (File file : files) {
+                        Media cover = readLocalPreviewMedia(file);
+                        if (cover != null && cover.mime.startsWith("image/")) {
+                            covers.put(entry.container, cover);
+                            break;
+                        }
+                    }
+                }
+            } catch (java.io.IOException | org.json.JSONException ignored) { }
+        }
+        return covers;
     }
 
     private View recycleCover(RecycleBin.Entry entry, boolean locked) {
@@ -2624,6 +2664,7 @@ public class MainActivity extends Activity {
                     ? new ArrayList<>() : readRecords(new HashSet<>(recordTargets.keySet()));
             restoredRecords.removeIf(record -> !record.folder.equals(recordTargets.get(record.id)));
             ArrayList<RecycleBin.Entry> remainingEntries = recycleBin.entries(System.currentTimeMillis());
+            java.util.HashMap<File, Media> remainingCovers = readRecycleRecordCovers(remainingEntries);
             String errorDetail = failure;
             runOnUiThread(() -> {
                 if (!finishBackupProgress(progress)) return;
@@ -2652,7 +2693,7 @@ public class MainActivity extends Activity {
                     saveFavoriteGroups();
                     saveFavoriteSources();
                 }
-                if (showingRecycleBin && screen.list.isAttachedToWindow()) replaceRecycleEntries(screen, remainingEntries);
+                if (showingRecycleBin && screen.list.isAttachedToWindow()) replaceRecycleEntries(screen, remainingEntries, remainingCovers);
                 else if (showingMy) showMy();
                 else if (restoredFavorites && showingFavorites) showFavorites();
                 int failed = entries.size() - completed.size();
@@ -3382,7 +3423,7 @@ public class MainActivity extends Activity {
 
     private boolean matchesWechatPin(String pin) {
         String stored = getPreferences(MODE_PRIVATE).getString("wechat_pin", "");
-        return stored.isEmpty() ? "299852".equals(pin) : matchesPin(pin, stored);
+        return stored.isEmpty() ? "123456".equals(pin) : matchesPin(pin, stored);
     }
 
     private void showWechat() {
@@ -3416,21 +3457,7 @@ public class MainActivity extends Activity {
             String failure = null;
             try {
                 migrateWechatImports();
-                File[] files = wechatRecordsFolder().listFiles();
-                if (files != null) for (File file : files) {
-                    if (!file.getName().endsWith(".json")) continue;
-                    JSONObject json = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
-                    WechatImportRecord record = new WechatImportRecord();
-                    record.id = file.getName().substring(0, file.getName().length() - 5);
-                    record.name = json.getString("name");
-                    record.createdAt = json.getLong("createdAt");
-                    JSONArray names = json.getJSONArray("files");
-                    for (int i = 0; i < names.length(); i++) {
-                        String name = names.getString(i);
-                        if (RecordArchive.leaf(name)) record.files.add(name);
-                    }
-                    found.add(record);
-                }
+                found.addAll(readWechatImportRecords());
                 found.sort((a, b) -> Long.compare(b.createdAt, a.createdAt));
             } catch (Exception error) { failure = "导入记录暂时无法读取，请稍后重试"; }
             String message = failure;
@@ -3450,12 +3477,83 @@ public class MainActivity extends Activity {
                     TextView title = (TextView) ((LinearLayout) row.getChildAt(1)).getChildAt(0);
                     title.setSingleLine(true);
                     title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    row.removeViewAt(row.getChildCount() - 1);
+                    ImageView delete = icon(R.drawable.dialog_trash, DANGER);
+                    delete.setPadding(dp(10), dp(10), dp(10), dp(10));
+                    delete.setContentDescription("删除导入记录 " + record.name);
+                    delete.setOnClickListener(v -> {
+                        if (wechatImportBusy) return;
+                        showConfirmation(R.drawable.dialog_trash, true, "删除这条导入记录？",
+                                "其他导入记录共用的表情和已经收藏或保存的文件会保留。",
+                                "取消", "删除记录", null, () -> deleteWechatImport(record, list, row), record.name);
+                    });
+                    pressFeedback(delete);
+                    row.addView(delete, new LinearLayout.LayoutParams(dp(44), dp(44)));
                 }
             });
         });
     }
 
     private File wechatRecordsFolder() { return new File(getFilesDir(), "wechat-import-records"); }
+
+    private ArrayList<WechatImportRecord> readWechatImportRecords() throws Exception {
+        ArrayList<WechatImportRecord> records = new ArrayList<>();
+        File folder = wechatRecordsFolder();
+        File[] files = folder.listFiles((dir, name) -> name.endsWith(".json"));
+        if (files == null && folder.exists()) throw new java.io.IOException("无法读取导入记录");
+        if (files == null) return records;
+        for (File file : files) {
+            JSONObject json = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+            WechatImportRecord record = new WechatImportRecord();
+            record.id = file.getName().substring(0, file.getName().length() - 5);
+            record.name = json.getString("name");
+            record.createdAt = json.getLong("createdAt");
+            JSONArray names = json.getJSONArray("files");
+            for (int i = 0; i < names.length(); i++) {
+                String name = names.getString(i);
+                if (RecordArchive.leaf(name)) record.files.add(name);
+            }
+            records.add(record);
+        }
+        return records;
+    }
+
+    private void deleteWechatImport(WechatImportRecord record, LinearLayout list, View row) {
+        if (wechatImportBusy || !list.isAttachedToWindow()) return;
+        wechatImportBusy = true;
+        android.app.Dialog progress = backupProgress("正在删除…", "正在处理这条导入记录。");
+        worker.execute(() -> {
+            boolean deleted = false;
+            boolean cleaned = true;
+            try {
+                HashSet<String> unused = new HashSet<>(record.files);
+                for (WechatImportRecord other : readWechatImportRecords()) {
+                    if (!other.id.equals(record.id)) unused.removeAll(other.files);
+                }
+                Files.delete(new File(wechatRecordsFolder(), record.id + ".json").toPath());
+                deleted = true;
+                for (String name : unused) {
+                    try { Files.deleteIfExists(new File(wechatFolder(), name).toPath()); }
+                    catch (java.io.IOException error) { cleaned = false; }
+                }
+            } catch (Exception ignored) { }
+            boolean success = deleted;
+            boolean filesCleaned = cleaned;
+            runOnUiThread(() -> {
+                wechatImportBusy = false;
+                if (isFinishing() || isDestroyed()) return;
+                progress.dismiss();
+                if (!showingWechat || !list.isAttachedToWindow()) return;
+                if (!success) {
+                    showMessage(R.drawable.dialog_trash, "未能删除导入记录", "请稍后重试。");
+                    return;
+                }
+                list.removeView(row);
+                if (list.getChildCount() == 0) showWechat();
+                showBottomNotice(filesCleaned ? "已删除导入记录" : "记录已删除，部分表情文件暂未清理");
+            });
+        });
+    }
 
     private WechatImportRecord writeWechatImport(String id, String name, java.util.Collection<String> files) throws Exception {
         WechatImportRecord record = new WechatImportRecord();
@@ -3478,13 +3576,18 @@ public class MainActivity extends Activity {
     }
 
     private void migrateWechatImports() throws Exception {
+        android.content.SharedPreferences preferences = getPreferences(MODE_PRIVATE);
+        if (preferences.getBoolean("wechat_imports_migrated", false)) return;
         File[] records = wechatRecordsFolder().listFiles((folder, name) -> name.endsWith(".json"));
-        if (records != null && records.length > 0) return;
-        ArrayList<String> names = new ArrayList<>();
-        File[] files = wechatFolder().listFiles();
-        if (files != null) for (File file : files)
-            if (file.isFile() && !file.getName().endsWith(".tmp")) names.add(file.getName());
-        if (!names.isEmpty()) writeWechatImport("legacy", "历史导入", names);
+        if (records == null || records.length == 0) {
+            ArrayList<String> names = new ArrayList<>();
+            File[] files = wechatFolder().listFiles();
+            if (files != null) for (File file : files)
+                if (file.isFile() && !file.getName().endsWith(".tmp")) names.add(file.getName());
+            if (!names.isEmpty()) writeWechatImport("legacy", "历史导入", names);
+        }
+        if (!preferences.edit().putBoolean("wechat_imports_migrated", true).commit())
+            throw new java.io.IOException("无法保存导入记录状态");
     }
 
     private void showWechatRecord(WechatImportRecord record) {
@@ -3745,7 +3848,7 @@ public class MainActivity extends Activity {
             getPreferences(MODE_PRIVATE).edit().putBoolean("page_motion", enabled).apply();
         });
         page.addView(settingsGroupTitle("隐私", 22));
-        addMenuCard(page, R.drawable.blue_gear, "密码设置", "微信表情导入与私密收藏夹", v -> showPasswordSettings());
+        addMenuCard(page, R.drawable.blue_gear, ACCENT, "密码设置", "微信表情导入与私密收藏夹", v -> showPasswordSettings());
         page.addView(settingsGroupTitle("存储", 22));
         LinearLayout storage = new LinearLayout(this);
         storage.setOrientation(LinearLayout.VERTICAL);
@@ -3767,7 +3870,7 @@ public class MainActivity extends Activity {
         TextView storageValue = homeLabel("计算中…", 14, ACCENT, 700);
         usage.addView(storageValue, new LinearLayout.LayoutParams(-2, -2));
         storage.addView(rowDivider());
-        addMenuCard(page, R.drawable.blue_storage, "存储清理", "查看占用并选择要清理的项目", v -> showStorageCleanup(1));
+        addMenuCard(page, R.drawable.blue_storage, ACCENT, "存储清理", "查看占用并选择要清理的项目", v -> showStorageCleanup(1));
 
         LinearLayout modeRow = new LinearLayout(this);
         modeRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -4155,13 +4258,15 @@ public class MainActivity extends Activity {
     private static final class StorageItem {
         final File file;
         final ScanRecord record;
+        final Media cover;
         final String title;
         final long bytes;
         final boolean hidden;
 
-        StorageItem(File file, ScanRecord record, String title, long bytes, boolean hidden) {
+        StorageItem(File file, ScanRecord record, Media cover, String title, long bytes, boolean hidden) {
             this.file = file;
             this.record = record;
+            this.cover = cover;
             this.title = title;
             this.bytes = bytes;
             this.hidden = hidden;
@@ -4219,19 +4324,29 @@ public class MainActivity extends Activity {
             if (favorites != null) for (File file : favorites) {
                 if (!file.isFile() || file.getName().endsWith(".tmp")) continue;
                 String hash = favoriteFileHash(file);
-                inventory.get(0).add(new StorageItem(file, null, titles.getOrDefault(hash, file.getName()), file.length(),
+                inventory.get(0).add(new StorageItem(file, null, null, titles.getOrDefault(hash, file.getName()), file.length(),
                         privateGroups.contains(assignments.get(hash))));
             }
-            for (ScanRecord record : snapshot) if (record.folder.isDirectory())
-                inventory.get(1).add(new StorageItem(record.folder, record,
+            for (ScanRecord record : snapshot) if (record.folder.isDirectory()) {
+                Media cover = null;
+                synchronized (record) {
+                    for (Media item : record.items) {
+                        if (item.mime.startsWith("image/") && item.file.isFile()) {
+                            cover = item;
+                            break;
+                        }
+                    }
+                }
+                inventory.get(1).add(new StorageItem(record.folder, record, cover,
                         record.caption.isEmpty() ? record.link : record.caption, storageBytes(record.folder), false));
+            }
             File[] caches = getCacheDir().listFiles();
             if (caches != null) for (File file : caches) {
                 String name = file.getName();
                 if (!name.startsWith("record-import-") && !name.startsWith("wechat-import-")
                         && !name.startsWith("wechat-received-")) continue;
                 long size = storageBytes(file);
-                if (size > 0) inventory.get(2).add(new StorageItem(file, null, name, size, false));
+                if (size > 0) inventory.get(2).add(new StorageItem(file, null, null, name, size, false));
             }
             for (ArrayList<StorageItem> items : inventory) items.sort((a, b) -> Long.compare(b.bytes, a.bytes));
             runOnUiThread(() -> {
@@ -4253,6 +4368,7 @@ public class MainActivity extends Activity {
                     for (int i = 0; i < labels.size(); i++)
                         labels.get(i).setBackground(shape(active[0] == i ? ACCENT_SOFT : SURFACE, 12));
                     LinearLayout section = addSettingsSection(list, "按大小排序");
+                    if (active[0] == 1) watchResultThumbnails(section, false);
                     int shown = 0;
                     for (StorageItem item : inventory.get(active[0])) {
                         if (item.hidden) continue;
@@ -4265,12 +4381,17 @@ public class MainActivity extends Activity {
                             else selected.remove(item);
                             update.run();
                         });
-                        View cover = active[0] == 0
-                                ? recordCover(new Media(item.file, "", "image/*", "", "", null, false))
+                        View cover = item.cover != null ? recordImageThumbnail(item.cover)
+                                : active[0] == 0 ? recordCover(new Media(item.file, "", "image/*", "", "", null, false))
                                 : sectionIcon(sign, ACCENT, ACCENT_SOFT);
                         String detail = formatStorage(item.bytes) + (active[0] == 0 ? " · 点击预览"
                                 : active[0] == 1 ? " · 查看记录" : "");
                         LinearLayout row = settingsSectionRow(cover, item.title, detail, checkbox);
+                        if (item.record != null) {
+                            cover.getLayoutParams().width = dp(68);
+                            cover.getLayoutParams().height = dp(68);
+                            if (item.cover == null) cover.setPadding(dp(20), dp(20), dp(20), dp(20));
+                        }
                         row.setOnClickListener(v -> {
                             if (item.record != null) {
                                 if (!records.contains(item.record)) {
@@ -10362,7 +10483,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams importParams = new LinearLayout.LayoutParams(dp(68), dp(44));
                 importParams.setMarginStart(dp(8));
                 header.addView(importFiles, importParams);
-                header.addView(settingsButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
+                header.addView(settingsButton(INK), new LinearLayout.LayoutParams(dp(44), dp(44)));
             }
             if (kuaishou && savedKuaishou == null) {
                 TextView history = homeLabel(batchTask != null ? "队列" : "记录", 12, INK2, 650);
