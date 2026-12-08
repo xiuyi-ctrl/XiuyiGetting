@@ -332,6 +332,7 @@ public class MainActivity extends Activity {
         final boolean animated;
         final float aspect;
         final long edges;
+        SimilarImage local;
 
         ImageFingerprint(Media item) throws java.io.IOException {
             animated = item.animated;
@@ -361,6 +362,21 @@ public class MainActivity extends Activity {
             edges = hash;
         }
 
+        void loadLocal(File file) throws java.io.IOException {
+            int size = SimilarImage.DECODE_SIZE;
+            Bitmap sample = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file), (decoder, info, source) -> {
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                decoder.setTargetSize(size, size);
+            });
+            int[] pixels = new int[size * size];
+            try {
+                sample.getPixels(pixels, 0, size, 0, 0, size, size);
+            } finally {
+                sample.recycle();
+            }
+            local = new SimilarImage(pixels, aspect);
+        }
+
         boolean resembles(ImageFingerprint other) {
             if (animated != other.animated || Math.min(aspect, other.aspect) < Math.max(aspect, other.aspect) * 0.9f
                     || Long.bitCount(edges ^ other.edges) > 8) return false;
@@ -372,6 +388,10 @@ public class MainActivity extends Activity {
                         + Math.abs(Color.blue(first) - Color.blue(second));
             }
             return difference <= pixels.length * 3 * 20;
+        }
+
+        boolean canCompareLocally(ImageFingerprint other) {
+            return animated == other.animated && local != null && other.local != null;
         }
     }
 
@@ -3946,6 +3966,9 @@ public class MainActivity extends Activity {
         });
         page.addView(settingsGroupTitle("隐私", 22));
         addMenuCard(page, R.drawable.blue_gear, ACCENT, "密码设置", "微信表情导入与私密收藏夹", v -> showPasswordSettings());
+        page.addView(settingsGroupTitle("收藏", 22));
+        addMenuCard(page, R.drawable.record_search, ACCENT, "相似素材比对", "选择经典比对或增强比对",
+                v -> showSimilaritySettings());
         page.addView(settingsGroupTitle("存储", 22));
         LinearLayout storage = new LinearLayout(this);
         storage.setOrientation(LinearLayout.VERTICAL);
@@ -4032,6 +4055,23 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> storageValue.setText(size));
         });
         presentSecondary(root);
+    }
+
+    private boolean enhancedSimilarity() {
+        return getPreferences(MODE_PRIVATE).getBoolean("favorite_similarity_enhanced", false);
+    }
+
+    private void showSimilaritySettings() {
+        boolean enhanced = enhancedSimilarity();
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        LinearLayout panel = sheetPanel("相似素材比对", "用于收藏页的「相似素材整理」");
+        addCheckedSheetChoice(panel, "经典比对", "比较整张图片的轮廓和颜色", R.drawable.record_search, !enhanced,
+                () -> dismissCardDialog(dialog, () ->
+                        getPreferences(MODE_PRIVATE).edit().putBoolean("favorite_similarity_enhanced", false).apply()));
+        addCheckedSheetChoice(panel, "增强比对", "增加局部比对，标记裁剪或遮挡后仍相似的图片",
+                R.drawable.record_search, enhanced, () -> dismissCardDialog(dialog, () ->
+                        getPreferences(MODE_PRIVATE).edit().putBoolean("favorite_similarity_enhanced", true).apply()));
+        showBottomSheet(dialog, panel);
     }
 
     private void showPasswordSettings() {
@@ -8526,7 +8566,9 @@ public class MainActivity extends Activity {
                     LinearLayout row = (LinearLayout) child;
                     for (int j = 0; j < row.getChildCount(); j++) {
                         View thumbnail = row.getChildAt(j);
-                        if (thumbnail instanceof FrameLayout) thumbnail = ((FrameLayout) thumbnail).getChildAt(0);
+                        if (thumbnail instanceof android.view.ViewGroup) {
+                            thumbnail = ((android.view.ViewGroup) thumbnail).getChildAt(0);
+                        }
                         if (thumbnail instanceof ResultThumbnail) ((ResultThumbnail) thumbnail).request();
                     }
                 }
@@ -11140,6 +11182,7 @@ public class MainActivity extends Activity {
 
         private void findSimilarFavorites(Runnable refreshGroups) {
             if (busy || recordTransferBusy || importingFavoriteMedia) return;
+            boolean enhanced = enhancedSimilarity();
             ArrayList<Media> snapshot = new ArrayList<>();
             for (Media item : items) {
                 if (!privateFavoritePins.containsKey(favoriteAssignments.get(item.hash))) snapshot.add(item);
@@ -11147,9 +11190,10 @@ public class MainActivity extends Activity {
             android.app.Dialog progress = new android.app.Dialog(MainActivity.this);
             progress.setCancelable(false);
             showCardDialog(progress, dialogPanel(R.drawable.record_search, false, "正在查找相似素材…",
-                    "比较图片与动图封面。"));
+                    enhanced ? "正在进行增强比对，检查整图和局部画面。" : "比较图片与动图封面。"));
             worker.execute(() -> {
                 java.util.LinkedHashMap<ImageFingerprint, ArrayList<Media>> groups = new java.util.LinkedHashMap<>();
+                HashSet<Media> localMatches = new HashSet<>();
                 for (Media item : snapshot) {
                     if (!item.mime.startsWith("image/")) continue;
                     try {
@@ -11160,23 +11204,43 @@ public class MainActivity extends Activity {
                             anchor = candidate;
                             break;
                         }
+                        if (enhanced && anchor == fingerprint) {
+                            try { fingerprint.loadLocal(item.file); } catch (Exception ignored) { }
+                            for (ImageFingerprint candidate : groups.keySet()) {
+                                if (!candidate.canCompareLocally(fingerprint) || !candidate.local.resemblesWhole(fingerprint.local)) continue;
+                                anchor = candidate;
+                                break;
+                            }
+                        }
+                        if (enhanced && anchor == fingerprint) {
+                            for (ImageFingerprint candidate : groups.keySet()) {
+                                if (!candidate.canCompareLocally(fingerprint) || !candidate.local.resembles(fingerprint.local)) continue;
+                                anchor = candidate;
+                                localMatches.add(item);
+                                break;
+                            }
+                        }
                         groups.computeIfAbsent(anchor, key -> new ArrayList<>()).add(item);
                     } catch (Exception ignored) { }
                 }
                 ArrayList<ArrayList<Media>> matches = new ArrayList<>(groups.values());
                 matches.removeIf(group -> group.size() < 2);
+                if (enhanced) matches.sort(java.util.Comparator.comparing(
+                        group -> group.stream().anyMatch(localMatches::contains)));
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     progress.dismiss();
                     if (matches.isEmpty()) showMessage(R.drawable.record_search, "未找到相似素材", "已检查收藏中的图片和动图封面。");
-                    else reviewSimilarFavorites(matches, refreshGroups);
+                    else reviewSimilarFavorites(matches, enhanced, localMatches, refreshGroups);
                 });
             });
         }
 
-        private void reviewSimilarFavorites(ArrayList<ArrayList<Media>> groups, Runnable refreshGroups) {
+        private void reviewSimilarFavorites(ArrayList<ArrayList<Media>> groups, boolean enhanced,
+                                            HashSet<Media> localMatches, Runnable refreshGroups) {
             android.app.Dialog dialog = new android.app.Dialog(MainActivity.this);
-            LinearLayout panel = dialogPanel(0, false, "相似素材整理", "比较图片和动图封面。勾选要取消收藏的素材。");
+            LinearLayout panel = dialogPanel(0, false, "相似素材整理", enhanced
+                    ? "增强比对 · 勾选要取消收藏的素材。" : "比较图片和动图封面。勾选要取消收藏的素材。");
             TextView position = homeLabel("", 13, INK, 700);
             position.setPadding(0, dp(12), 0, dp(6));
             panel.addView(position);
@@ -11185,6 +11249,7 @@ public class MainActivity extends Activity {
             LinearLayout candidates = new LinearLayout(MainActivity.this);
             candidates.setOrientation(LinearLayout.VERTICAL);
             scroll.addView(candidates);
+            watchResultThumbnails(candidates, false);
             LinearLayout navigation = new LinearLayout(MainActivity.this);
             panel.addView(navigation);
             Button previous = dialogButton("上一组", false, false, null);
@@ -11210,7 +11275,8 @@ public class MainActivity extends Activity {
             };
             Runnable render = () -> {
                 ArrayList<Media> group = groups.get(index[0]);
-                position.setText("第 " + (index[0] + 1) + " / " + groups.size() + " 组 · " + group.size() + " 项");
+                String tier = enhanced ? group.stream().anyMatch(localMatches::contains) ? " · 含局部相似" : " · 近重复" : "";
+                position.setText("第 " + (index[0] + 1) + " / " + groups.size() + " 组 · " + group.size() + " 项" + tier);
                 candidates.removeAllViews();
                 LinearLayout row = null;
                 for (int i = 0; i < group.size(); i++) {
@@ -11223,9 +11289,18 @@ public class MainActivity extends Activity {
                     cell.setOrientation(LinearLayout.VERTICAL);
                     cell.setPadding(dp(3), 0, dp(3), dp(8));
                     row.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
-                    ImageView image = recordCover(item);
+                    ResultThumbnail image = new ResultThumbnail(favoriteThumbnails, false);
+                    image.bind(item);
                     image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    image.setBackground(shape(TRACK, 8));
+                    image.setClipToOutline(true);
                     cell.addView(image, new LinearLayout.LayoutParams(-1, dp(104)));
+                    if (enhanced) {
+                        String match = i == 0 ? "参照图" : localMatches.contains(item) ? "局部相似" : "近重复";
+                        TextView matchLabel = homeLabel(match, 11, ACCENT, 650);
+                        matchLabel.setGravity(Gravity.CENTER);
+                        cell.addView(matchLabel);
+                    }
                     android.widget.CheckBox check = new android.widget.CheckBox(MainActivity.this);
                     check.setText(groupName(favoriteAssignments.getOrDefault(item.hash, "")));
                     check.setTextColor(INK);
