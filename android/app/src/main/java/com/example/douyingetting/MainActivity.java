@@ -90,6 +90,8 @@ public class MainActivity extends Activity {
     private final ArrayList<Media> media = new ArrayList<>();
     private final ArrayList<ScanRecord> records = new ArrayList<>();
     private final BatchExtraction batch = new BatchExtraction();
+    private final BatchExtraction batchHistory = new BatchExtraction();
+    private long returnToBatchRun;
     private BatchExtraction.Task batchTask;
     // 队列任务打开读取页时实际落进输入框的链接，用来把扫描出来的记录认领回这条任务
     private String batchOpenedLink = "";
@@ -129,6 +131,8 @@ public class MainActivity extends Activity {
     private final java.util.HashMap<String, String> recordSearches = new java.util.HashMap<>();
     private final java.util.HashMap<String, Integer> recordTypes = new java.util.HashMap<>();
     private final java.util.HashMap<String, Integer> recordScrollPositions = new java.util.HashMap<>();
+    private int recordDays, recordsPlatformFilter = -1;
+    private boolean oldestRecordsFirst, returningToAllRecords;
     private FavoritesScreen kuaishouRecordsOrigin;
     private WechatImportRecord currentWechatImport;
     private static class WechatImportRecord {
@@ -232,7 +236,6 @@ public class MainActivity extends Activity {
     private int displayedCount;
     private boolean showingReader;
     private boolean showingRecords;
-    private boolean showingRecordPlatforms;
     private boolean showingSettings;
     private boolean showingFavorites;
     private boolean showingGroupManager;
@@ -258,7 +261,7 @@ public class MainActivity extends Activity {
     };
     private JSONObject favoriteSources = new JSONObject();
     private Runnable returnFromFavorites;
-    private boolean recordsFromSettings;
+    private boolean recordsFromMy;
     private int douyinPageDelayMs = 2000;
     private boolean douyinReadReplies;
     private volatile String commentRequest;
@@ -288,7 +291,6 @@ public class MainActivity extends Activity {
     private boolean showingMy;
     private int currentPage = 1;
     private int settingsOrigin = 1;
-    private int recordsOrigin = 1;
     private LinearLayout mainShell;
     private FrameLayout mainHost;
     private FrameLayout navTrack;
@@ -489,6 +491,7 @@ public class MainActivity extends Activity {
             favoriteSources = new JSONObject(getPreferences(MODE_PRIVATE).getString("favorite_sources", "{}"));
         } catch (org.json.JSONException ignored) { }
         batch.restore(getPreferences(MODE_PRIVATE).getString("extraction_queue", "[]"));
+        batchHistory.restore(getPreferences(MODE_PRIVATE).getString("extraction_history", "[]"));
         showHome();
         updateSystemBars();
         stripHandler.postDelayed(this::drainPendingMerges, 1200);
@@ -679,7 +682,13 @@ public class MainActivity extends Activity {
     }
 
     private void saveBatch() {
-        getPreferences(MODE_PRIVATE).edit().putString("extraction_queue", batch.encode()).apply();
+        java.util.LinkedHashMap<String, BatchExtraction.Task> saved = new java.util.LinkedHashMap<>();
+        for (BatchExtraction.Task task : batchHistory.tasks) saved.put(task.runAt + ":" + task.key, task);
+        for (BatchExtraction.Task task : batch.tasks) if (task.runAt > 0) saved.put(task.runAt + ":" + task.key, task);
+        batchHistory.tasks.clear();
+        batchHistory.tasks.addAll(saved.values());
+        getPreferences(MODE_PRIVATE).edit().putString("extraction_queue", batch.encode())
+                .putString("extraction_history", batchHistory.encode()).apply();
     }
 
     private void showBatch(String notice) {
@@ -701,6 +710,7 @@ public class MainActivity extends Activity {
         TextView heading = (TextView) top.getChildAt(1);
         heading.setTypeface(homeTypeface(750));
         heading.setTextSize(18);
+        top.addView(shareButton("批量记录", v -> showBatchHistory(0)), new LinearLayout.LayoutParams(dp(84), dp(36)));
         ScrollView scroll = new ScrollView(this);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout content = new LinearLayout(this);
@@ -899,6 +909,13 @@ public class MainActivity extends Activity {
         }
         if (!batch.tasks.isEmpty()) {
             Button ghost = dialogButton("清空队列", false, false, v -> {
+                for (BatchExtraction.Task task : batch.tasks) {
+                    if (task.runAt > 0 && (task.state == BatchExtraction.State.QUEUED || task.state == BatchExtraction.State.ACTION)) {
+                        task.state = BatchExtraction.State.SKIPPED;
+                        task.detail = "已清空队列";
+                    }
+                }
+                saveBatch();
                 batch.tasks.clear();
                 saveBatch();
                 showBatch(null);
@@ -1016,6 +1033,11 @@ public class MainActivity extends Activity {
         }
         if (task.state == BatchExtraction.State.QUEUED) {
             addBatchAction(actions, "移除", false, () -> {
+                if (task.runAt > 0) {
+                    task.state = BatchExtraction.State.SKIPPED;
+                    task.detail = "已从队列移除";
+                    saveBatch();
+                }
                 batch.tasks.remove(task);
                 saveBatch();
                 showBatch(null);
@@ -1092,6 +1114,50 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    private void showBatchHistory(long runAt) {
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        LinearLayout panel = sheetPanel(runAt == 0 ? "批量提取记录" : "批量提取详情",
+                runAt == 0 ? null : batchRunDate(runAt));
+        ScrollView scroll = dialogScroll();
+        panel.addView(scroll);
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(rows);
+        if (runAt == 0) {
+            java.util.TreeMap<Long, Integer> counts = new java.util.TreeMap<>(Collections.reverseOrder());
+            for (BatchExtraction.Task task : batchHistory.tasks) counts.merge(task.runAt, 1, Integer::sum);
+            if (counts.isEmpty()) rows.addView(homeLabel("还没有批量提取记录", 13, INK2, 450));
+            counts.forEach((time, count) -> addMenuCard(rows, R.drawable.blue_history, ACCENT, batchRunDate(time),
+                    count + " 条链接", v -> dismissCardDialog(dialog, () -> showBatchHistory(time))));
+        } else for (BatchExtraction.Task task : batchHistory.tasks) {
+            if (task.runAt != runAt) continue;
+            ScanRecord saved = null;
+            if (!task.recordId.isEmpty()) for (ScanRecord record : records) if (task.recordId.equals(record.id)) {
+                saved = record;
+                break;
+            }
+            ScanRecord record = saved;
+            String status = task.state.label + (record != null ? " · 查看记录"
+                    : task.recordId.isEmpty() ? "" : " · 记录已删除");
+            addMenuCard(rows, R.drawable.blue_history, ACCENT, BatchExtraction.PLATFORMS[task.platform],
+                    status + "\n" + task.link, record == null ? null : v -> {
+                        if (!canStartBatch()) return;
+                        dismissCardDialog(dialog, () -> {
+                            returnToBatchRun = runAt;
+                            previewingBatchRecord = true;
+                            showRecord(record);
+                        });
+                    });
+        }
+        dialogActions(dialog, panel, "关闭", runAt == 0 ? null : "返回批量记录", false, null,
+                () -> showBatchHistory(0));
+        presentBottomSheet(dialog, panel);
+    }
+
+    private String batchRunDate(long time) {
+        return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(new java.util.Date(time));
+    }
+
     private boolean canStartBatch() {
         if (!scanning && extractWorkButton.isEnabled()
                 && (currentRecord == null || !currentRecord.processingPage)
@@ -1110,6 +1176,13 @@ public class MainActivity extends Activity {
             return;
         }
         if (!canStartBatch()) return;
+        if (task.runAt == 0) {
+            long runAt = System.currentTimeMillis();
+            for (BatchExtraction.Task previous : batchHistory.tasks) runAt = Math.max(runAt, previous.runAt + 1);
+            for (BatchExtraction.Task pending : batch.tasks)
+                if (pending.runAt == 0 && (pending.state == BatchExtraction.State.QUEUED
+                        || pending.state == BatchExtraction.State.ACTION)) pending.runAt = runAt;
+        }
         ScanRecord record = batchRecord(task);
         batchTask = task;
         if (task.comments && record != null && record.complete) {
@@ -1259,6 +1332,11 @@ public class MainActivity extends Activity {
         }
         previewingBatchRecord = false;
         showBatch(null);
+        if (returnToBatchRun != 0) {
+            long runAt = returnToBatchRun;
+            returnToBatchRun = 0;
+            showBatchHistory(runAt);
+        }
         return true;
     }
 
@@ -1478,7 +1556,6 @@ public class MainActivity extends Activity {
         showingKuaishou = false;
         showingReader = false;
         showingRecords = false;
-        showingRecordPlatforms = false;
         showingSettings = false;
         showingFavorites = false;
         syncPrivateWindow();
@@ -2070,7 +2147,7 @@ public class MainActivity extends Activity {
             addHomeFeature(content, R.drawable.home_resume, resumable ? "继续上次扫描" : "查看上次扫描",
                     resumable ? "已读 " + record.scanned + " 条评论"
                             : "已完成 · " + record.items.size() + " 个素材", false, v -> {
-                        recordsFromSettings = false;
+                        recordsFromMy = false;
                         boolean live = isLiveRecord(record);
                         showRecord(record);
                         resumedFromHome = true;
@@ -2211,7 +2288,7 @@ public class MainActivity extends Activity {
         });
         favoriteCount.setOnClickListener(v -> openFavorites(this::showMy));
         recordCount.setOnClickListener(v -> openRecordsFromMy());
-        addMenuCard(page, R.drawable.blue_history, ACCENT, "提取记录", "按平台查看已提取的作品", v -> openRecordsFromMy());
+        addMenuCard(page, R.drawable.blue_history, ACCENT, "提取记录", "按时间查看全部平台记录", v -> openRecordsFromMy());
         addMenuCard(page, R.drawable.extract_download, ACCENT, "导出备份", "扫描记录 · 收藏表情 · 原文件", v -> chooseBackupScope());
         addMenuCard(page, R.drawable.record_import, ACCENT, "导入备份", "恢复记录和收藏，重复内容自动跳过", v -> pickRecordArchive(false));
         addMenuCard(page, R.drawable.dialog_trash, ACCENT, "回收站", "恢复 7 天内删除的记录和收藏", v -> showRecycleBin());
@@ -3407,9 +3484,10 @@ public class MainActivity extends Activity {
     }
 
     private void openRecordsFromMy() {
-        recordsOrigin = 2;
-        recordsFromSettings = true;
-        showRecordPlatforms();
+        recordsFromMy = true;
+        kuaishouRecords = false;
+        kuaishouRecordsOrigin = null;
+        showRecords();
     }
 
     private File wechatFolder() {
@@ -3417,8 +3495,33 @@ public class MainActivity extends Activity {
     }
 
     private void unlockWechat() {
+        String alias = wechatFingerprintKey();
+        if (alias.isEmpty() || !FavoriteFingerprint.available(this)) {
+            unlockWechatWithPin();
+            return;
+        }
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        LinearLayout panel = sheetPanel("微信表情导入", null);
+        addSheetChoice(panel, "使用指纹", "通过系统指纹验证", R.drawable.blue_lock, false, () ->
+                dismissCardDialog(dialog, () -> authenticateFingerprint("微信表情导入", alias, false,
+                        this::showWechat, this::unlockWechatWithPin, () -> setWechatFingerprintKey(""))));
+        addSheetChoice(panel, "输入 6 位密码", "", R.drawable.blue_gear, false, () ->
+                dismissCardDialog(dialog, this::unlockWechatWithPin));
+        watchPrivateDialog(dialog, false);
+        showBottomSheet(dialog, panel);
+    }
+
+    private void unlockWechatWithPin() {
         showPin("微信表情导入", "输入 6 位数字密码", "验证并进入", "密码不正确",
                 this::matchesWechatPin, this::showWechat);
+    }
+
+    private String wechatFingerprintKey() {
+        return getPreferences(MODE_PRIVATE).getString("wechat_fingerprint", "");
+    }
+
+    private void setWechatFingerprintKey(String alias) {
+        getPreferences(MODE_PRIVATE).edit().putString("wechat_fingerprint", alias).apply();
     }
 
     private boolean matchesWechatPin(String pin) {
@@ -3773,11 +3876,6 @@ public class MainActivity extends Activity {
         return items;
     }
 
-    private void returnToRecordsOrigin() {
-        if (recordsOrigin == 2) showMy();
-        else showSettings();
-    }
-
     private void returnFromSettings() {
         returningTransition = true;
         switch (settingsOrigin) {
@@ -3785,7 +3883,6 @@ public class MainActivity extends Activity {
             case 2: showMy(); break;
             case -1: showReader(); break;
             case -2: showRecords(); break;
-            case -3: showRecordPlatforms(); break;
             default: showHome(); break;
         }
     }
@@ -3954,6 +4051,10 @@ public class MainActivity extends Activity {
         addPasswordRow(functions, sectionIcon(R.drawable.wechat_import, ACCENT, wechatSurface), "微信表情导入", "修改访问密码",
                 () -> changePin("微信表情导入", this::matchesWechatPin, verifier ->
                         getPreferences(MODE_PRIVATE).edit().putString("wechat_pin", verifier).apply()));
+        boolean wechatFingerprintEnabled = !wechatFingerprintKey().isEmpty();
+        addPasswordRow(functions, sectionIcon(R.drawable.blue_lock, ACCENT, ACCENT_SOFT), "微信导入指纹",
+                wechatFingerprintEnabled ? "已启用 · 点击关闭" : "未启用 · 点击设置",
+                () -> changeWechatFingerprint(wechatFingerprintEnabled));
         if (!privateFavoritePins.isEmpty()) {
             LinearLayout folders = addSettingsSection(choices, "私密收藏夹");
             for (String group : favoriteGroups) {
@@ -4604,74 +4705,9 @@ public class MainActivity extends Activity {
         status.setText(xhsMode ? "粘贴笔记链接，打开网页后进入评论区" : "粘贴作品链接，打开网页后进入评论区");
     }
 
-    private void showRecordPlatforms() {
-        resetPages();
-        kuaishouRecordsOrigin = null;
-        currentPage = -3;
-        showingMy = false;
-        showingReader = false;
-        showingRecords = false;
-        showingSettings = false;
-        showingRecordPlatforms = true;
-        showingFavorites = false;
-        int douyinCount = 0;
-        int xhsCount = 0;
-        int kuaishouCount = 0;
-        for (ScanRecord record : records) {
-            if (record.kuaishou) kuaishouCount++;
-            else if (isXhsLink(record.link)) xhsCount++;
-            else douyinCount++;
-        }
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
-        root.setFitsSystemWindows(true);
-        LinearLayout toolbar = new LinearLayout(this);
-        toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(20), dp(6), dp(20), dp(6));
-        root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(54)));
-        TextView back = label("‹", 22, INK, false);
-        back.setGravity(Gravity.CENTER);
-        back.setBackground(card(10));
-        back.setOnClickListener(v -> returnToRecordsOrigin());
-        toolbar.addView(back, new LinearLayout.LayoutParams(dp(34), dp(34)));
-        TextView heading = label("选择平台", 16, INK, true);
-        heading.setGravity(Gravity.CENTER);
-        toolbar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(20), dp(18), dp(20), 0);
-        root.addView(page);
-        page.addView(label("选择要查看的提取记录", 13, INK2, false));
-        LinearLayout choices = new LinearLayout(this);
-        choices.setOrientation(LinearLayout.VERTICAL);
-        choices.setBackground(card(16));
-        LinearLayout.LayoutParams choicesParams = new LinearLayout.LayoutParams(-1, -2);
-        choicesParams.topMargin = dp(16);
-        page.addView(choices, choicesParams);
-        choices.addView(settingRow("抖音扫描记录", douyinCount + " 条", true, v -> {
-            kuaishouRecords = false;
-            xhsMode = false;
-            showRecords();
-        }));
-        choices.addView(rowDivider());
-        choices.addView(settingRow("小红书扫描记录", xhsCount + " 条", true, v -> {
-            kuaishouRecords = false;
-            xhsMode = true;
-            showRecords();
-        }));
-        choices.addView(rowDivider());
-        choices.addView(settingRow("快手正文记录", kuaishouCount + " 条", true, v -> {
-            kuaishouRecords = true;
-            showRecords();
-        }));
-        presentSecondary(root);
-    }
-
     private void showRecords() {
         boolean fromReader = showingReader;
+        returningToAllRecords = false;
         resetPages();
         currentPage = -2;
         showingSettings = false;
@@ -4679,7 +4715,6 @@ public class MainActivity extends Activity {
         showingReader = false;
         showingRecords = true;
         showingFavorites = false;
-        showingRecordPlatforms = false;
         for (Animatable animation : animations) animation.stop();
 
         LinearLayout root = new LinearLayout(this);
@@ -4704,11 +4739,24 @@ public class MainActivity extends Activity {
         TextView total = label("", 12, INK2, true);
         total.setGravity(Gravity.CENTER);
         toolbar.addView(total, new LinearLayout.LayoutParams(dp(66), dp(32)));
-        Button mergeRecords = shareButton("合并", v -> chooseRecordsToMerge());
+        Button mergeRecords = shareButton("合并", v -> {
+            if (!recordsFromMy) {
+                chooseRecordsToMerge(kuaishouRecords ? 2 : xhsMode ? 1 : 0);
+                return;
+            }
+            android.app.Dialog dialog = new android.app.Dialog(this);
+            LinearLayout panel = sheetPanel("选择要合并的平台", "仅可合并同平台记录");
+            for (int i = 0; i < BatchExtraction.PLATFORMS.length; i++) {
+                int selected = i;
+                addSheetChoice(panel, BatchExtraction.PLATFORMS[i], "", R.drawable.blue_history, false,
+                        () -> dismissCardDialog(dialog, () -> chooseRecordsToMerge(selected)));
+            }
+            showBottomSheet(dialog, panel);
+        });
         toolbar.addView(mergeRecords, new LinearLayout.LayoutParams(dp(60), dp(36)));
 
         root.setFocusableInTouchMode(true);
-        String platform = kuaishouRecords ? "kuaishou" : xhsMode ? "xhs" : "douyin";
+        String platform = recordsFromMy ? "all" : kuaishouRecords ? "kuaishou" : xhsMode ? "xhs" : "douyin";
         EditText search = new EditText(this);
         search.setSingleLine(true);
         search.setHint("搜索标题或作品链接");
@@ -4743,6 +4791,22 @@ public class MainActivity extends Activity {
             }
         }
 
+        Button time = shareButton(recordTimeLabel(), null);
+        Button sort = shareButton(oldestRecordsFirst ? "最早优先" : "最新优先", null);
+        Button platformFilter = shareButton(recordPlatformLabel(recordsPlatformFilter), null);
+        if (recordsFromMy) {
+            LinearLayout timeBar = new LinearLayout(this);
+            LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, dp(34));
+            barParams.setMargins(dp(20), dp(4), dp(20), dp(4));
+            root.addView(timeBar, barParams);
+            LinearLayout.LayoutParams timeParams = new LinearLayout.LayoutParams(0, -1, 1);
+            timeParams.rightMargin = dp(8);
+            LinearLayout.LayoutParams platformParams = new LinearLayout.LayoutParams(0, -1, 1);
+            platformParams.rightMargin = dp(8);
+            timeBar.addView(platformFilter, platformParams);
+            timeBar.addView(time, timeParams);
+            timeBar.addView(sort, new LinearLayout.LayoutParams(0, -1, 1));
+        }
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(BG);
@@ -4768,6 +4832,41 @@ public class MainActivity extends Activity {
             }
             addRecordCards(page, total, search, type);
         };
+        time.setOnClickListener(v -> {
+            android.app.Dialog dialog = new android.app.Dialog(this);
+            LinearLayout panel = sheetPanel("按提取时间筛选", null);
+            for (int days : new int[]{0, 1, 7, 30}) {
+                addCheckedSheetChoice(panel, recordTimeLabel(days), "", R.drawable.blue_history, recordDays == days,
+                        () -> dismissCardDialog(dialog, () -> {
+                            recordDays = days;
+                            time.setText(recordTimeLabel());
+                            renderRecords.run();
+                            scroll.scrollTo(0, 0);
+                        }));
+            }
+            showBottomSheet(dialog, panel);
+        });
+        platformFilter.setOnClickListener(v -> {
+            android.app.Dialog dialog = new android.app.Dialog(this);
+            LinearLayout panel = sheetPanel("按平台筛选", null);
+            for (int i = -1; i < BatchExtraction.PLATFORMS.length; i++) {
+                int selected = i;
+                addCheckedSheetChoice(panel, recordPlatformLabel(i), "", R.drawable.blue_history,
+                        recordsPlatformFilter == i, () -> dismissCardDialog(dialog, () -> {
+                            recordsPlatformFilter = selected;
+                            platformFilter.setText(recordPlatformLabel(selected));
+                            renderRecords.run();
+                            scroll.scrollTo(0, 0);
+                        }));
+            }
+            showBottomSheet(dialog, panel);
+        });
+        sort.setOnClickListener(v -> {
+            oldestRecordsFirst = !oldestRecordsFirst;
+            sort.setText(oldestRecordsFirst ? "最早优先" : "最新优先");
+            renderRecords.run();
+            scroll.scrollTo(0, 0);
+        });
         for (int i = 0; i < filters.length; i++) {
             int target = i;
             filters[i].setOnClickListener(v -> {
@@ -4800,7 +4899,7 @@ public class MainActivity extends Activity {
     }
 
     private void leaveRecords() {
-        if (recordsFromSettings) showRecordPlatforms();
+        if (recordsFromMy) showMy();
         else if (kuaishouRecords) {
             if (kuaishouRecordsOrigin != null) kuaishouRecordsOrigin.restoreKuaishou();
             else showKuaishou();
@@ -4810,14 +4909,14 @@ public class MainActivity extends Activity {
     }
 
     private boolean matchesRecordPlatform(ScanRecord record) {
-        return kuaishouRecords ? record.kuaishou : !record.kuaishou && isXhsLink(record.link) == xhsMode;
+        return recordsFromMy || (kuaishouRecords ? record.kuaishou : !record.kuaishou && isXhsLink(record.link) == xhsMode);
     }
 
     private int recordPlatform(ScanRecord record) {
         return record.kuaishou ? 2 : isXhsLink(record.link) ? 1 : 0;
     }
 
-    private void chooseRecordsToMerge() {
+    private void chooseRecordsToMerge(int platform) {
         if (recordTransferBusy) {
             showTopNotice("正在搬运文件，请稍后再试");
             return;
@@ -4873,7 +4972,7 @@ public class MainActivity extends Activity {
         TextView count = homeLabel("已选 0 条", 13, INK2, 650);
         Runnable updateCount = () -> count.setText("已选 " + selected.size() + " 条");
         for (ScanRecord record : records) {
-            if (!matchesRecordPlatform(record)) continue;
+            if (recordPlatform(record) != platform) continue;
             LinearLayout card = mergeRecordCard(record, selected, updateCount);
             LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
             cardParams.topMargin = dp(9);
@@ -5124,21 +5223,45 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    private String recordTimeLabel() { return recordTimeLabel(recordDays); }
+
+    private String recordPlatformLabel(int platform) {
+        return platform < 0 ? "全部平台" : BatchExtraction.PLATFORMS[platform];
+    }
+
+    private String recordTimeLabel(int days) {
+        return days == 0 ? "时间不限" : days == 1 ? "今天" : "最近 " + days + " 天";
+    }
+
     private void addRecordCards(LinearLayout page, TextView total, EditText search, int filter) {
         page.removeAllViews();
         String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+        long since = 0;
+        if (recordsFromMy && recordDays > 0) {
+            java.util.Calendar start = java.util.Calendar.getInstance();
+            start.add(java.util.Calendar.DAY_OF_YEAR, 1 - recordDays);
+            start.set(java.util.Calendar.HOUR_OF_DAY, 0);
+            start.set(java.util.Calendar.MINUTE, 0);
+            start.set(java.util.Calendar.SECOND, 0);
+            start.set(java.util.Calendar.MILLISECOND, 0);
+            since = start.getTimeInMillis();
+        }
         ArrayList<ScanRecord> visibleRecords = new ArrayList<>();
         for (ScanRecord record : records) {
             boolean post = record.kuaishou || record.workMedia;
-            if (!matchesRecordPlatform(record) || (filter != 0 && post != (filter == 1))) continue;
+            if (!matchesRecordPlatform(record) || record.createdAt < since || (filter != 0 && post != (filter == 1))) continue;
+            if (recordsFromMy && recordsPlatformFilter >= 0 && recordPlatform(record) != recordsPlatformFilter) continue;
             String platform = record.kuaishou ? "快手" : isXhsLink(record.link) ? "小红书" : "抖音";
             String type = record.kuaishou || record.workMedia ? "作品正文 提取作品" : "评论扫描 扫描评论";
             String searchable = (record.caption + " " + record.link + " " + record.mergedLinks + " " + platform + " " + type).toLowerCase(Locale.ROOT);
             if (java.util.Arrays.stream(query.split("\\s+")).allMatch(searchable::contains)) visibleRecords.add(record);
         }
+        if (recordsFromMy) visibleRecords.sort((a, b) -> oldestRecordsFirst
+                ? Long.compare(a.createdAt, b.createdAt) : Long.compare(b.createdAt, a.createdAt));
         total.setText("共 " + visibleRecords.size() + " 条");
         if (visibleRecords.isEmpty()) {
-            TextView empty = label((!query.isEmpty() || filter != 0) ? "没有符合条件的记录。" : kuaishouRecords ? "读取过的快手作品会显示在这里。" : "扫描过的作品会暂存在这里，方便随时查看和删除。", 12, INK3, false);
+            boolean filtered = !query.isEmpty() || filter != 0 || since != 0 || (recordsFromMy && recordsPlatformFilter >= 0);
+            TextView empty = label(filtered ? "没有符合条件的记录。" : kuaishouRecords ? "读取过的快手作品会显示在这里。" : "扫描过的作品会暂存在这里，方便随时查看和删除。", 12, INK3, false);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(18), dp(26), dp(18), dp(26));
             empty.setBackground(card(16));
@@ -5338,6 +5461,7 @@ public class MainActivity extends Activity {
     }
 
     private void showRecord(ScanRecord record) {
+        returningToAllRecords = showingRecords && recordsFromMy;
         if (record.kuaishou) {
             showKuaishou(record);
             return;
@@ -5743,7 +5867,6 @@ public class MainActivity extends Activity {
         showingMy = false;
         currentPage = -1;
         showingRecords = false;
-        showingRecordPlatforms = false;
         boolean batchReader = batchTask != null;
         readerRecordsButton.setText(batchReader || previewingBatchRecord ? "队列" : "记录");
         readerLinkInput.setVisibility(batchReader ? View.GONE : View.VISIBLE);
@@ -5837,7 +5960,7 @@ public class MainActivity extends Activity {
         recordsButton.setGravity(Gravity.CENTER);
         recordsButton.setOnClickListener(v -> {
             if (returnToBatch()) return;
-            recordsFromSettings = false;
+            if (!returningToAllRecords) recordsFromMy = false;
             kuaishouRecords = false;
             showRecords();
         });
@@ -9397,18 +9520,19 @@ public class MainActivity extends Activity {
         if (!privateForeground) return;
         String alias = favoriteFingerprintKeys.get(group);
         Runnable enterPin = () -> verifyPrivatePin(group, pin, allowed);
-        if (alias == null || !FavoriteFingerprint.available(this)
-                || !pin.equals(privateFavoritePins.get(group))) {
+        if (!FavoriteFingerprint.available(this) || !pin.equals(privateFavoritePins.get(group))) {
             enterPin.run();
             return;
         }
         int epoch = privateEpoch;
         android.app.Dialog dialog = new android.app.Dialog(this);
         LinearLayout panel = sheetPanel("解锁私密收藏夹", group);
-        addSheetChoice(panel, "使用指纹", "通过 Android 生物识别验证", R.drawable.blue_lock, false, () ->
+        addSheetChoice(panel, alias == null ? "启用并使用指纹" : "使用指纹",
+                alias == null ? "首次需用收藏夹密码确认" : "通过 Android 生物识别验证", R.drawable.blue_lock, false, () ->
                 dismissCardDialog(dialog, () -> {
                     if (!privateForeground || epoch != privateEpoch) return;
-                    authenticatePrivateFingerprint(group, alias, false, allowed, enterPin);
+                    if (alias == null) verifyPrivatePin(group, pin, () -> enablePrivateFingerprint(group, allowed));
+                    else authenticatePrivateFingerprint(group, alias, false, allowed, enterPin);
                 }));
         addSheetChoice(panel, "输入 6 位密码", "", R.drawable.blue_gear, false, () ->
                 dismissCardDialog(dialog, () -> { if (epoch == privateEpoch) enterPin.run(); }));
@@ -9416,19 +9540,57 @@ public class MainActivity extends Activity {
         showBottomSheet(dialog, panel);
     }
 
+    private void enablePrivateFingerprint(String group, Runnable allowed) {
+        if (!privateFavoritePins.containsKey(group)) return;
+        String alias = "xiuyi-private-" + UUID.randomUUID();
+        authenticatePrivateFingerprint(group, alias, true, () -> {
+            FavoriteFingerprint.remove(favoriteFingerprintKeys.put(group, alias));
+            saveFavoriteGroups();
+            allowed.run();
+        }, null);
+    }
+
     private void authenticatePrivateFingerprint(String group, String alias, boolean creating,
                                                 Runnable allowed, Runnable fallback) {
+        authenticateFingerprint(group, alias, creating, allowed, fallback, () -> {
+            favoriteFingerprintKeys.remove(group);
+            saveFavoriteGroups();
+        });
+    }
+
+    private void changeWechatFingerprint(boolean enabled) {
+        if (!enabled && !FavoriteFingerprint.available(this)) {
+            showMessage(R.drawable.blue_lock, "指纹解锁暂不可用", "请先在 Android 系统设置中录入指纹。");
+            return;
+        }
+        watchPrivateDialog(showPin("验证微信表情导入密码", "", "继续", "密码不正确", this::matchesWechatPin, () -> {
+            if (!privateForeground) return;
+            if (enabled) {
+                FavoriteFingerprint.remove(wechatFingerprintKey());
+                setWechatFingerprintKey("");
+                showPasswordSettings();
+                showBottomNotice("已关闭微信导入指纹");
+            } else {
+                String alias = "xiuyi-wechat-" + UUID.randomUUID();
+                authenticateFingerprint("微信表情导入", alias, true, () -> {
+                    setWechatFingerprintKey(alias);
+                    showPasswordSettings();
+                    showBottomNotice("已启用微信导入指纹");
+                }, null, null);
+            }
+        }), false);
+    }
+
+    private void authenticateFingerprint(String label, String alias, boolean creating, Runnable allowed,
+                                         Runnable fallback, Runnable invalidated) {
         if (!privateForeground || privateAuthentication != null) return;
         javax.crypto.Cipher cipher;
         try {
             cipher = FavoriteFingerprint.cipher(alias, creating);
         } catch (java.security.GeneralSecurityException | java.io.IOException error) {
-            if (creating) FavoriteFingerprint.remove(alias);
-            else {
-                FavoriteFingerprint.remove(favoriteFingerprintKeys.remove(group));
-                saveFavoriteGroups();
-            }
-            showTopNotice("指纹暂不可用，请使用收藏夹密码");
+            FavoriteFingerprint.remove(alias);
+            if (!creating && invalidated != null) invalidated.run();
+            showTopNotice("指纹暂不可用，请使用密码");
             if (fallback != null) fallback.run();
             return;
         }
@@ -9437,7 +9599,7 @@ public class MainActivity extends Activity {
         privateAuthentication = signal;
         cancelPrivateAuthentication = creating ? () -> FavoriteFingerprint.remove(alias) : null;
         android.hardware.biometrics.BiometricPrompt.Builder builder = new android.hardware.biometrics.BiometricPrompt.Builder(this)
-                .setTitle(creating ? "启用指纹解锁" : "解锁私密收藏夹").setSubtitle(group)
+                .setTitle(creating ? "启用指纹解锁" : "使用指纹解锁").setSubtitle(label)
                 .setNegativeButton(creating ? "取消" : "使用密码", getMainExecutor(), (dialog, which) -> {
                     if (privateAuthentication != signal) return;
                     finishPrivateAuthentication(signal, false);
@@ -9467,7 +9629,7 @@ public class MainActivity extends Activity {
                     if (!privateForeground || epoch != privateEpoch) return;
                     if (code == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
                             || code == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_CANCELED) return;
-                    showTopNotice("指纹暂不可用，请使用收藏夹密码");
+                    showTopNotice("指纹暂不可用，请使用密码");
                     if (fallback != null) fallback.run();
                 }
             });
@@ -10000,7 +10162,6 @@ public class MainActivity extends Activity {
         showingMy = false;
         showingReader = false;
         showingRecords = false;
-        showingRecordPlatforms = false;
         showingSettings = false;
         for (Animatable animation : animations) animation.stop();
         new FavoritesScreen().show();
@@ -10207,6 +10368,10 @@ public class MainActivity extends Activity {
 
     private class FavoritesScreen {
         private android.widget.GridView favoriteGrid;
+        private Media draggedFavorite;
+        private View favoriteDropTarget;
+        private float favoriteDragX, favoriteDragY;
+        private final Runnable scrollFavoriteDrag = this::scrollDuringFavoriteDrag;
         private final ArrayList<Media> visibleFavorites = new ArrayList<>();
         private final android.util.LruCache<Media, Drawable.ConstantState> favoriteThumbnails = new android.util.LruCache<>(60);
         private final boolean wechat;
@@ -10493,9 +10658,11 @@ public class MainActivity extends Activity {
                 history.setOnClickListener(v -> {
                     if (returnToBatch()) return;
                     if (busy) return;
-                    kuaishouRecordsOrigin = this;
-                    kuaishouRecords = true;
-                    recordsFromSettings = false;
+                    if (!returningToAllRecords) {
+                        kuaishouRecordsOrigin = this;
+                        kuaishouRecords = true;
+                        recordsFromMy = false;
+                    }
                     showRecords();
                 });
                 header.addView(history, new LinearLayout.LayoutParams(dp(72), dp(40)));
@@ -10646,12 +10813,23 @@ public class MainActivity extends Activity {
                     @Override public long getItemId(int position) { return position; }
                     @Override public View getView(int position, View recycled, android.view.ViewGroup parent) {
                         FavoriteTile tile = recycled instanceof FavoriteTile ? (FavoriteTile) recycled : new FavoriteTile();
-                        tile.setLayoutParams(new android.widget.AbsListView.LayoutParams(-1, favoriteGrid.getColumnWidth()));
+                        int size = favoriteGrid.getColumnWidth();
+                        // Keep GridView's attachment state when reusing a tile measured by the grid.
+                        android.view.ViewGroup.LayoutParams params = tile.getLayoutParams();
+                        if (params == null) {
+                            tile.setLayoutParams(new android.widget.AbsListView.LayoutParams(-1, size));
+                        } else if (params.height != size) {
+                            params.height = size;
+                            tile.setLayoutParams(params);
+                        }
                         tile.bind(getItem(position));
                         return tile;
                     }
                 });
                 favoriteGrid.setOnItemClickListener((parent, view, position, id) -> ((FavoriteTile) view).activate());
+                favoriteGrid.setOnItemLongClickListener((parent, view, position, id) ->
+                        startFavoriteDrag(view, visibleFavorites.get(position)));
+                favoriteGrid.setOnDragListener((view, event) -> handleFavoriteDrag(event));
             }
             if (imported) watchResultThumbnails(list, false);
 
@@ -10728,6 +10906,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (favoriteScreen != this || !root.isAttachedToWindow()) return;
                     items.addAll(found);
+                    if (!imported) applyFavoriteOrder();
                     loaded = true;
                     render();
                 });
@@ -11096,6 +11275,7 @@ public class MainActivity extends Activity {
                 return;
             }
             java.util.HashMap<String, Integer> counts = favoriteGroupCounts();
+            GroupDrag drag = new GroupDrag(groups);
             for (String group : favoriteGroups) {
                 int count = counts.getOrDefault(group, 0);
                 LinearLayout row = new LinearLayout(MainActivity.this);
@@ -11122,11 +11302,112 @@ public class MainActivity extends Activity {
                 info.addView(title);
                 info.addView(homeLabel(privateFavoritePins.containsKey(group) ? "私密" : "公开 · " + count + " 项", 12, INK2, 450));
 
+                if (favoriteGroups.size() > 1) {
+                    ImageView handle = icon(R.drawable.group_drag, ACCENT);
+                    handle.setPadding(dp(12), dp(12), dp(12), dp(12));
+                    handle.setContentDescription("拖动排序 " + group);
+                    handle.setOnTouchListener((v, event) -> drag.touch(row, event));
+                    row.addView(handle, new LinearLayout.LayoutParams(dp(48), dp(48)));
+                }
+
                 TextView more = homeLabel("⋯", 22, INK, 750);
                 more.setGravity(Gravity.CENTER);
                 more.setContentDescription(group + "的分组操作");
                 more.setOnClickListener(v -> editGroup(group, count, v, groups));
                 row.addView(more, new LinearLayout.LayoutParams(dp(44), dp(48)));
+            }
+        }
+
+        private final class GroupDrag {
+            private final LinearLayout groups;
+            private final ScrollView scroll;
+            private final int[] scrollLocation = new int[2];
+            private final Runnable autoScroll = this::scrollNearEdge;
+            private View moving;
+            private int start, target, startScroll;
+            private float startY, fingerY;
+
+            GroupDrag(LinearLayout groups) {
+                this.groups = groups;
+                scroll = (ScrollView) groups.getParent();
+            }
+
+            boolean touch(View row, android.view.MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        if (moving != null) return false;
+                        moving = row;
+                        start = target = groups.indexOfChild(row);
+                        startY = fingerY = event.getRawY();
+                        startScroll = scroll.getScrollY();
+                        scroll.requestDisallowInterceptTouchEvent(true);
+                        row.setTranslationZ(dp(8));
+                        return true;
+                    case android.view.MotionEvent.ACTION_MOVE:
+                        if (moving != row) return false;
+                        fingerY = event.getRawY();
+                        positionRows();
+                        scroll.removeCallbacks(autoScroll);
+                        scroll.postOnAnimation(autoScroll);
+                        return true;
+                    case android.view.MotionEvent.ACTION_UP:
+                    case android.view.MotionEvent.ACTION_CANCEL:
+                        if (moving != row) return false;
+                        finish(event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL);
+                        return true;
+                    default:
+                        return moving == row;
+                }
+            }
+
+            private void positionRows() {
+                int last = groups.getChildCount() - 1;
+                float top = moving.getTop() + fingerY - startY + scroll.getScrollY() - startScroll;
+                top = Math.max(groups.getChildAt(0).getTop(), Math.min(top, groups.getChildAt(last).getTop()));
+                moving.setTranslationY(top - moving.getTop());
+                int next = start;
+                while (next > 0 && top < groups.getChildAt(next - 1).getTop() + moving.getHeight() / 2f) next--;
+                while (next < last && top > groups.getChildAt(next + 1).getTop() - moving.getHeight() / 2f) next++;
+                if (next == target) return;
+                target = next;
+                int gap = moving.getHeight() + ((LinearLayout.LayoutParams) moving.getLayoutParams()).bottomMargin;
+                for (int i = 0; i <= last; i++) if (i != start) {
+                    int offset = i >= target && i < start ? gap : i > start && i <= target ? -gap : 0;
+                    groups.getChildAt(i).animate().translationY(offset).setDuration(motionEnabled ? 150 : 0).start();
+                }
+            }
+
+            private void scrollNearEdge() {
+                if (moving == null) return;
+                scroll.getLocationOnScreen(scrollLocation);
+                int distance = dp(56);
+                int old = scroll.getScrollY();
+                if (fingerY < scrollLocation[1] + distance) scroll.scrollBy(0, -dp(9));
+                else if (fingerY > scrollLocation[1] + scroll.getHeight() - distance) scroll.scrollBy(0, dp(9));
+                if (old == scroll.getScrollY()) return;
+                positionRows();
+                scroll.postOnAnimation(autoScroll);
+            }
+
+            private void finish(boolean cancelled) {
+                scroll.removeCallbacks(autoScroll);
+                scroll.requestDisallowInterceptTouchEvent(false);
+                View row = moving;
+                ArrayList<String> order = new ArrayList<>(favoriteGroups);
+                if (!cancelled && target != start) {
+                    order.add(target, order.remove(start));
+                    favoriteGroups.clear();
+                    favoriteGroups.addAll(order);
+                    saveFavoriteGroups();
+                }
+                int offset = cancelled ? 0 : groups.getChildAt(target).getTop() - row.getTop();
+                if (cancelled) for (int i = 0; i < groups.getChildCount(); i++) {
+                    if (i != start) groups.getChildAt(i).animate().translationY(0).setDuration(motionEnabled ? 150 : 0).start();
+                }
+                row.animate().translationY(offset).setDuration(motionEnabled ? 150 : 0).withEndAction(() -> {
+                    moving = null;
+                    if (groups.isAttachedToWindow()) renderManagedGroups(groups);
+                }).start();
             }
         }
 
@@ -11159,6 +11440,11 @@ public class MainActivity extends Activity {
                                 saveFavoriteGroups();
                                 setSelecting(false);
                                 renderManagedGroups(groups);
+                                if (FavoriteFingerprint.available(MainActivity.this)) {
+                                    showConfirmation(R.drawable.blue_lock, false, "启用指纹解锁？",
+                                            "也可以继续使用 6 位密码打开这个收藏夹。", "稍后", "启用", null,
+                                            () -> enablePrivateFingerprint(group, () -> showBottomNotice("已启用指纹解锁")));
+                                }
                             });
                 }
             });
@@ -11177,12 +11463,7 @@ public class MainActivity extends Activity {
                             showBottomNotice("已关闭指纹解锁");
                             return;
                         }
-                        String alias = "xiuyi-private-" + UUID.randomUUID();
-                        authenticatePrivateFingerprint(group, alias, true, () -> {
-                            favoriteFingerprintKeys.put(group, alias);
-                            saveFavoriteGroups();
-                            showBottomNotice("已启用指纹解锁");
-                        }, null);
+                        enablePrivateFingerprint(group, () -> showBottomNotice("已启用指纹解锁"));
                     });
                 });
             }
@@ -11323,6 +11604,115 @@ public class MainActivity extends Activity {
             updateActions();
         }
 
+        private void moveFocusOffFavoriteSearch() {
+            View focused = root.findFocus();
+            if (!(focused instanceof EditText)) return;
+            root.requestFocus();
+            InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+            if (keyboard != null) keyboard.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+        }
+
+        private void applyFavoriteOrder() {
+            java.util.HashMap<String, Integer> positions = new java.util.HashMap<>();
+            try {
+                JSONArray order = new JSONArray(getPreferences(MODE_PRIVATE).getString("favorite_item_order", "[]"));
+                for (int i = 0; i < order.length(); i++) positions.put(order.getString(i), i);
+            } catch (org.json.JSONException ignored) { return; }
+            items.sort(java.util.Comparator.comparingInt(item -> positions.getOrDefault(item.hash, -1)));
+        }
+
+        private boolean startFavoriteDrag(View tile, Media source) {
+            if (selecting || busy || importingFavoriteMedia || draggedFavorite != null) return false;
+            boolean showAll = visibleFavorites.size() < 2;
+            if (showAll && (category != 3 || items.stream().noneMatch(item -> item != source && matchesFavoriteView(item)))) {
+                return false;
+            }
+            moveFocusOffFavoriteSearch();
+            draggedFavorite = source;
+            if (!tile.startDragAndDrop(null, new View.DragShadowBuilder(tile), source, 0)) {
+                draggedFavorite = null;
+                return false;
+            }
+            tile.setAlpha(0.4f);
+            if (showAll) {
+                category = 0;
+                positionFilter(motionEnabled);
+                render();
+            }
+            return true;
+        }
+
+        private boolean handleFavoriteDrag(android.view.DragEvent event) {
+            if (event.getLocalState() != draggedFavorite || draggedFavorite == null) return false;
+            switch (event.getAction()) {
+                case android.view.DragEvent.ACTION_DRAG_STARTED:
+                    return true;
+                case android.view.DragEvent.ACTION_DRAG_LOCATION:
+                    favoriteDragX = event.getX();
+                    favoriteDragY = event.getY();
+                    highlightFavoriteDrop();
+                    favoriteGrid.removeCallbacks(scrollFavoriteDrag);
+                    favoriteGrid.postOnAnimation(scrollFavoriteDrag);
+                    return true;
+                case android.view.DragEvent.ACTION_DROP:
+                    int from = visibleFavorites.indexOf(draggedFavorite);
+                    int to = favoriteGrid.pointToPosition((int) event.getX(), (int) event.getY());
+                    if (from < 0 || to < 0 || to >= visibleFavorites.size()) return false;
+                    if (from != to) moveFavorite(from, to);
+                    return true;
+                case android.view.DragEvent.ACTION_DRAG_EXITED:
+                case android.view.DragEvent.ACTION_DRAG_ENDED:
+                    favoriteGrid.removeCallbacks(scrollFavoriteDrag);
+                    clearFavoriteDropHighlight();
+                    if (event.getAction() == android.view.DragEvent.ACTION_DRAG_ENDED) {
+                        draggedFavorite = null;
+                        moveFocusOffFavoriteSearch();
+                        ((android.widget.BaseAdapter) favoriteGrid.getAdapter()).notifyDataSetChanged();
+                    }
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        private void scrollDuringFavoriteDrag() {
+            if (draggedFavorite == null || !favoriteGrid.isAttachedToWindow()) return;
+            int direction = favoriteDragY < dp(48) ? -1 : favoriteDragY > favoriteGrid.getHeight() - dp(48) ? 1 : 0;
+            if (direction == 0 || !favoriteGrid.canScrollList(direction)) return;
+            favoriteGrid.scrollListBy(direction * dp(8));
+            highlightFavoriteDrop();
+            favoriteGrid.postOnAnimation(scrollFavoriteDrag);
+        }
+
+        private void clearFavoriteDropHighlight() {
+            if (favoriteDropTarget != null) favoriteDropTarget.setForeground(null);
+            favoriteDropTarget = null;
+        }
+
+        private void highlightFavoriteDrop() {
+            int position = favoriteGrid.pointToPosition((int) favoriteDragX, (int) favoriteDragY);
+            View target = position < 0 ? null : favoriteGrid.getChildAt(position - favoriteGrid.getFirstVisiblePosition());
+            if (target == favoriteDropTarget) return;
+            clearFavoriteDropHighlight();
+            if (target == null) return;
+            GradientDrawable border = shape(Color.TRANSPARENT, 10);
+            border.setStroke(dp(2), ACCENT);
+            target.setForeground(border);
+            favoriteDropTarget = target;
+        }
+
+        private void moveFavorite(int from, int to) {
+            HashSet<Media> visible = new HashSet<>(visibleFavorites);
+            visibleFavorites.add(to, visibleFavorites.remove(from));
+            int next = 0;
+            for (int i = 0; i < items.size(); i++) if (visible.contains(items.get(i))) {
+                items.set(i, visibleFavorites.get(next++));
+            }
+            JSONArray order = new JSONArray();
+            for (Media item : items) order.put(item.hash);
+            getPreferences(MODE_PRIVATE).edit().putString("favorite_item_order", order.toString()).apply();
+        }
+
         private class FavoriteTile extends FrameLayout {
             private final ResultThumbnail image;
             private final TextView badge;
@@ -11349,6 +11739,7 @@ public class MainActivity extends Activity {
             }
 
             void activate() {
+                if (draggedFavorite != null) return;
                 if (!selecting) {
                     preview(item, items, FavoritesScreen.this::matchesCategory);
                     return;
@@ -11360,6 +11751,7 @@ public class MainActivity extends Activity {
 
             void bind(Media next) {
                 item = next;
+                setAlpha(next == draggedFavorite ? 0.4f : 1f);
                 image.bind(next);
                 int type = type(item);
                 badge.setVisibility(type == 1 ? GONE : VISIBLE);
@@ -11698,7 +12090,7 @@ public class MainActivity extends Activity {
     private void leaveReader() {
         if (returnToStorageCleanup()) return;
         if (returnToBatch()) return;
-        if (viewingSavedRecord && !resumedFromHome) showRecords();
+        if (returningToAllRecords || (viewingSavedRecord && !resumedFromHome)) showRecords();
         else showHome();
     }
 
@@ -11714,7 +12106,6 @@ public class MainActivity extends Activity {
         else if (showingStorageCleanup) showSettings();
         else if (showingFavorites) favoriteScreen.back();
         else if (showingRecords) leaveRecords();
-        else if (showingRecordPlatforms) returnToRecordsOrigin();
         else if (showingReader) leaveReader();
         else if (showingSettings) returnFromSettings();
         else if (showingMy) showHome();

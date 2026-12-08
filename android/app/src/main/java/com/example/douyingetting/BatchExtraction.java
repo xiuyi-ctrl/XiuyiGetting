@@ -33,6 +33,7 @@ final class BatchExtraction {
         String detail = "";
         String recordId = "";
         String mergeGroup = "";
+        long runAt;
 
         Task(String link, int platform, String key) {
             this.link = link;
@@ -114,7 +115,7 @@ final class BatchExtraction {
             try {
                 data.put(new JSONObject().put("link", task.link).put("comments", task.comments)
                         .put("state", task.state.name()).put("detail", task.detail).put("record", task.recordId)
-                        .put("mergeGroup", task.mergeGroup));
+                        .put("mergeGroup", task.mergeGroup).put("runAt", task.runAt));
             } catch (JSONException error) {
                 throw new IllegalStateException(error);
             }
@@ -133,6 +134,7 @@ final class BatchExtraction {
                 task.comments = task.platform != 2 && row.optBoolean("comments");
                 task.recordId = row.optString("record");
                 task.mergeGroup = row.optString("mergeGroup");
+                task.runAt = row.optLong("runAt");
                 task.detail = row.optString("detail");
                 try { task.state = State.valueOf(row.optString("state")); }
                 catch (IllegalArgumentException ignored) { task.state = State.QUEUED; }
