@@ -282,7 +282,7 @@ public class MainActivity extends Activity {
     private String xhsCaptureScript;
     private String lastXhsPage;
     private int xhsAppRedirects;
-    private int BG, DARK, GREEN, MUTED, SURFACE, LINE, INK, INK2, INK3, ACCENT, ACCENT_SOFT, TRACK, DANGER;
+    private int BG, GREEN, MUTED, SURFACE, LINE, INK, INK2, INK3, ACCENT, ACCENT_SOFT, TRACK, DANGER;
     private boolean darkMode;
     private boolean decodeEnabled = true;
     private boolean motionEnabled = true;
@@ -1486,7 +1486,6 @@ public class MainActivity extends Activity {
         ACCENT_SOFT = Color.parseColor(darkMode ? "#24345C" : "#E7EDFF");
         TRACK = Color.parseColor(darkMode ? "#222E42" : "#E9EDF4");
         DANGER = Color.parseColor(darkMode ? "#F09791" : "#AD4741");
-        DARK = INK;
         GREEN = ACCENT;
         MUTED = INK3;
     }
@@ -11831,7 +11830,7 @@ public class MainActivity extends Activity {
                 int type = type(item);
                 badge.setVisibility(type == 1 ? GONE : VISIBLE);
                 badge.setText(kuaishou && PHONE_MEDIA_KIND.equals(item.kind) ? PHONE_MEDIA_KIND : categories[type]);
-                badge.setBackground(shape(type == 2 ? ACCENT : DARK, 6));
+                badge.setBackground(shape(type == 2 ? ACCENT : 0xFF0F172A, 6));
                 check.setVisibility(selecting ? VISIBLE : GONE);
                 updateTile(this, check, item);
             }
