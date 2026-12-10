@@ -119,6 +119,7 @@ public class MainActivity extends Activity {
     private static final String PHONE_MEDIA_KIND = "手机导入";
     private static final int IMPORT_FAVORITE_MEDIA = 7105;
     private String favoriteImportGroup;
+    private ArrayList<Uri> pendingFavoriteMedia;
     private boolean importingFavoriteMedia;
     private ArrayList<Uri> pendingSharedMedia;
     private String phoneImportLink;
@@ -425,6 +426,7 @@ public class MainActivity extends Activity {
         int postTotal;
         final ArrayList<PostFailure> postFailures = new ArrayList<>();
         String caption = "";
+        volatile String customTitle = "";
         String mergeBatch = "";
         final java.util.LinkedHashSet<String> mergedLinks = new java.util.LinkedHashSet<>();
         final String id;
@@ -465,6 +467,10 @@ public class MainActivity extends Activity {
             this.createdAt = createdAt;
             this.folder = folder;
         }
+
+        String title(String fallback) {
+            return !customTitle.isEmpty() ? customTitle : caption.isEmpty() ? fallback : caption;
+        }
     }
 
     private static final class PendingRecordDeletion {
@@ -499,6 +505,7 @@ public class MainActivity extends Activity {
             phoneImportLink = state.getString("phoneImportLink");
             phoneImportRecordId = state.getString("phoneImportRecordId");
             favoriteImportGroup = state.getString("favoriteImportGroup");
+            pendingFavoriteMedia = state.getParcelableArrayList("pendingFavoriteMedia");
             backupScope = state.getInt("backupScope", 2);
             backupGroup = state.getString("backupGroup");
             backupSelectedGroups = state.getStringArrayList("backupSelectedGroups");
@@ -525,6 +532,7 @@ public class MainActivity extends Activity {
         else {
             pendingSharedMedia = state.getParcelableArrayList("pendingSharedMedia");
             if (pendingSharedMedia != null) stage.post(this::showSharedMediaDestination);
+            else if (pendingFavoriteMedia != null) stage.post(this::chooseImportedFavoriteGroup);
         }
     }
 
@@ -533,6 +541,7 @@ public class MainActivity extends Activity {
         state.putString("phoneImportLink", phoneImportLink);
         state.putString("phoneImportRecordId", phoneImportRecordId);
         state.putString("favoriteImportGroup", favoriteImportGroup);
+        state.putParcelableArrayList("pendingFavoriteMedia", pendingFavoriteMedia);
         state.putParcelableArrayList("pendingSharedMedia", pendingSharedMedia);
         state.putInt("backupScope", backupScope);
         state.putString("backupGroup", backupGroup);
@@ -1135,9 +1144,25 @@ public class MainActivity extends Activity {
     }
 
     private void showBatchHistory(long runAt) {
+        showBatchHistory(runAt, "");
+    }
+
+    private void showBatchHistory(long runAt, String query) {
         android.app.Dialog dialog = new android.app.Dialog(this);
-        LinearLayout panel = sheetPanel(runAt == 0 ? "批量提取记录" : "批量提取详情",
+        String customTitle = runAt == 0 ? "" : customBatchTitle(runAt);
+        LinearLayout panel = sheetPanel(runAt == 0 ? "批量提取记录" : customTitle.isEmpty() ? "批量提取详情" : customTitle,
                 runAt == 0 ? null : batchRunDate(runAt));
+        EditText search = null;
+        if (runAt == 0) {
+            search = recordTitleField("搜索批量标题或作品链接", query);
+            panel.addView(search, new LinearLayout.LayoutParams(-1, dp(46)));
+        } else {
+            addMenuCard(panel, R.drawable.group_edit, ACCENT, "修改标题", "", v ->
+                    dismissCardDialog(dialog, () -> editRecordTitle("修改批量记录标题", customBatchTitle(runAt), title -> {
+                        getPreferences(MODE_PRIVATE).edit().putString("batch_title_" + runAt, title).apply();
+                        showBatchHistory(runAt, query);
+                    }, () -> showBatchHistory(runAt, query))));
+        }
         ScrollView scroll = dialogScroll();
         panel.addView(scroll);
         LinearLayout rows = new LinearLayout(this);
@@ -1146,9 +1171,30 @@ public class MainActivity extends Activity {
         if (runAt == 0) {
             java.util.TreeMap<Long, Integer> counts = new java.util.TreeMap<>(Collections.reverseOrder());
             for (BatchExtraction.Task task : batchHistory.tasks) counts.merge(task.runAt, 1, Integer::sum);
-            if (counts.isEmpty()) rows.addView(homeLabel("还没有批量提取记录", 13, INK2, 450));
-            counts.forEach((time, count) -> addMenuCard(rows, R.drawable.blue_history, ACCENT, batchRunDate(time),
-                    count + " 条链接", v -> dismissCardDialog(dialog, () -> showBatchHistory(time))));
+            EditText searchField = search;
+            Runnable render = () -> {
+                rows.removeAllViews();
+                String text = searchField.getText().toString().trim();
+                String normalized = text.toLowerCase(Locale.ROOT);
+                HashSet<Long> matchingLinks = new HashSet<>();
+                for (BatchExtraction.Task task : batchHistory.tasks)
+                    if (task.link.toLowerCase(Locale.ROOT).contains(normalized)) matchingLinks.add(task.runAt);
+                counts.forEach((time, count) -> {
+                    String title = batchRecordTitle(time);
+                    if (!matchingLinks.contains(time) && !title.toLowerCase(Locale.ROOT).contains(normalized)) return;
+                    String detail = count + " 条链接" + (customBatchTitle(time).isEmpty() ? "" : " · " + batchRunDate(time));
+                    addMenuCard(rows, R.drawable.blue_history, ACCENT, title, detail,
+                            v -> dismissCardDialog(dialog, () -> showBatchHistory(time, text)));
+                });
+                if (rows.getChildCount() == 0) rows.addView(homeLabel(counts.isEmpty()
+                        ? "还没有批量提取记录" : "没有符合条件的批量记录", 13, INK2, 450));
+            };
+            searchField.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+                @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+                @Override public void afterTextChanged(Editable text) { render.run(); }
+            });
+            render.run();
         } else for (BatchExtraction.Task task : batchHistory.tasks) {
             if (task.runAt != runAt) continue;
             ScanRecord saved = null;
@@ -1159,7 +1205,8 @@ public class MainActivity extends Activity {
             ScanRecord record = saved;
             String status = task.state.label + (record != null ? " · 查看记录"
                     : task.recordId.isEmpty() ? "" : " · 记录已删除");
-            addMenuCard(rows, R.drawable.blue_history, ACCENT, BatchExtraction.PLATFORMS[task.platform],
+            addMenuCard(rows, R.drawable.blue_history, ACCENT,
+                    record == null ? BatchExtraction.PLATFORMS[task.platform] : record.title(BatchExtraction.PLATFORMS[task.platform]),
                     status + "\n" + task.link, record == null ? null : v -> {
                         if (!canStartBatch()) return;
                         dismissCardDialog(dialog, () -> {
@@ -1170,7 +1217,47 @@ public class MainActivity extends Activity {
                     });
         }
         dialogActions(dialog, panel, "关闭", runAt == 0 ? null : "返回批量记录", false, null,
-                () -> showBatchHistory(0));
+                () -> showBatchHistory(0, query));
+        presentBottomSheet(dialog, panel);
+    }
+
+    private String customBatchTitle(long runAt) {
+        return getPreferences(MODE_PRIVATE).getString("batch_title_" + runAt, "");
+    }
+
+    private String batchRecordTitle(long runAt) {
+        String title = customBatchTitle(runAt);
+        return title.isEmpty() ? batchRunDate(runAt) : title;
+    }
+
+    private EditText recordTitleField(String hint, String text) {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setTextSize(14);
+        input.setTextColor(INK);
+        input.setHintTextColor(INK3);
+        input.setBackground(outlined(10, SURFACE));
+        input.setPadding(dp(12), 0, dp(12), 0);
+        input.setHint(hint);
+        input.setText(text);
+        return input;
+    }
+
+    private void editRecordTitle(String heading, String current, java.util.function.Consumer<String> onSave, Runnable onCancel) {
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        LinearLayout panel = sheetPanel(heading, "留空可恢复默认标题。");
+        EditText title = recordTitleField("输入自定义标题", current);
+        title.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
+        title.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        panel.addView(title, new LinearLayout.LayoutParams(-1, dp(46)));
+        dialogActions(dialog, panel, "取消", "保存标题", false, onCancel,
+                () -> onSave.accept(title.getText().toString().trim()));
+        dialog.setOnCancelListener(ignored -> { if (onCancel != null) onCancel.run(); });
+        title.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+            dismissCardDialog(dialog, () -> onSave.accept(title.getText().toString().trim()));
+            return true;
+        });
         presentBottomSheet(dialog, panel);
     }
 
@@ -3024,6 +3111,11 @@ public class MainActivity extends Activity {
             showTopNotice("请先暂停扫描，等待当前页处理完成后再导出");
             return;
         }
+        if (exporting && !backupMaterialsOnly) showBackupChanges();
+        else openArchivePicker(exporting);
+    }
+
+    private void openArchivePicker(boolean exporting) {
         Intent intent = new Intent(exporting ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(exporting ? backupEncrypted ? "application/octet-stream" : "application/zip" : "*/*");
@@ -3035,6 +3127,83 @@ public class MainActivity extends Activity {
         catch (android.content.ActivityNotFoundException error) {
             showTopNotice("当前设备没有可用的系统文件选择器");
         }
+    }
+
+    private String backupChangesKey() {
+        JSONArray groups = null;
+        if (backupSelectedGroups != null) {
+            ArrayList<String> ordered = new ArrayList<>(backupSelectedGroups);
+            Collections.sort(ordered);
+            groups = new JSONArray(ordered);
+        }
+        return "backup_changes_" + new JSONArray().put(backupScope).put(backupGroup)
+                .put(groups).put(backupIncludePrivate);
+    }
+
+    private java.util.LinkedHashMap<String, File> prepareBackupRecords(List<ScanRecord> snapshot) throws java.io.IOException {
+        java.util.LinkedHashMap<String, File> folders = new java.util.LinkedHashMap<>();
+        for (ScanRecord record : snapshot) {
+            if (!persistRecord(record)) throw new java.io.IOException("记录暂存失败，请重试");
+            folders.put(record.id, record.folder);
+        }
+        return folders;
+    }
+
+    private void showBackupChanges() {
+        int scope = backupScope;
+        boolean sensitive = backupIncludePrivate;
+        int epoch = privateEpoch;
+        ArrayList<ScanRecord> snapshot = scope == 1 ? new ArrayList<>() : new ArrayList<>(records);
+        List<File> favorites = scope == 0 ? Collections.emptyList() : backupFavorites();
+        byte[] metadata = favorites.isEmpty() ? null : favoriteBackupMetadata(favorites);
+        String baseline = getPreferences(MODE_PRIVATE).getString(backupChangesKey(), "{}");
+        recordTransferBusy = true;
+        android.app.Dialog progress = new android.app.Dialog(this);
+        progress.setCancelable(false);
+        showCardDialog(progress, dialogPanel(R.drawable.blue_history, false, "正在检查备份变更…", null));
+        worker.execute(() -> {
+            try {
+                JSONObject current = BackupChanges.snapshot(prepareBackupRecords(snapshot), favorites, metadata);
+                BackupChanges changes = new BackupChanges(current, new JSONObject(baseline));
+                runOnUiThread(() -> {
+                    if (finishBackupProgress(progress) && (!sensitive || privateForeground && epoch == privateEpoch))
+                        showBackupChangesPanel(changes, scope);
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (finishBackupProgress(progress))
+                        showMessage(R.drawable.dialog_file, "无法查看备份变更", archiveFailureReason(error, true));
+                });
+            }
+        });
+    }
+
+    private void showBackupChangesPanel(BackupChanges changes, int scope) {
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        boolean first = changes.previousTime == 0;
+        LinearLayout panel = sheetPanel("备份内容预览", first ? "此范围还没有成功备份记录。"
+                : "对比上次同范围的成功备份 · " + batchRunDate(changes.previousTime));
+        if (backupIncludePrivate) watchPrivateDialog(dialog, true);
+        if (scope != 1) addBackupChangesRow(panel, R.drawable.blue_history, "扫描记录", changes.records, first);
+        if (scope != 0) addBackupChangesRow(panel, R.drawable.dialog_heart, "收藏素材", changes.favorites, first);
+        if (scope != 0 && !changes.changedGroups.isEmpty()) {
+            ArrayList<String> names = new ArrayList<>();
+            for (String group : changes.changedGroups) names.add(groupName(group));
+            ScrollView scroll = dialogScroll();
+            TextView folders = homeLabel((first ? "涉及的收藏夹" : "有变动的收藏夹") + "\n"
+                    + android.text.TextUtils.join("、", names), 13, INK2, 500);
+            folders.setPadding(0, dp(10), 0, dp(8));
+            scroll.addView(folders);
+            panel.addView(scroll);
+        }
+        dialogActions(dialog, panel, "取消", "继续导出", false, null, () -> openArchivePicker(true));
+        showBottomSheet(dialog, panel);
+    }
+
+    private void addBackupChangesRow(LinearLayout panel, int iconRes, String name, BackupChanges.Count count, boolean first) {
+        String detail = first ? "首次备份 · 共 " + count.total + " 项"
+                : "新增 " + count.added + " · 变更 " + count.changed + " · 移出范围 " + count.removed + " · 当前 " + count.total;
+        addMenuCard(panel, iconRes, ACCENT, name, detail, null);
     }
 
     private java.util.List<String> recordArchiveFiles(File folder) throws Exception {
@@ -3062,9 +3231,10 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == IMPORT_FAVORITE_MEDIA) {
-            String group = favoriteImportGroup;
-            favoriteImportGroup = null;
-            if (result == RESULT_OK && data != null && group != null) importFavoriteMedia(group, selectedFiles(data));
+            if (result == RESULT_OK && data != null && favoriteImportGroup != null) {
+                pendingFavoriteMedia = new ArrayList<>(new java.util.LinkedHashSet<>(selectedFiles(data)));
+                chooseImportedFavoriteGroup();
+            } else clearFavoriteImportSelection();
             return;
         }
         if (request == IMPORT_PHONE_MEDIA) {
@@ -3105,15 +3275,13 @@ public class MainActivity extends Activity {
         List<File> favorites = backupScope != 0 ? backupFavorites() : Collections.emptyList();
         boolean materialsOnly = backupMaterialsOnly;
         byte[] favoriteMetadata = materialsOnly || favorites.isEmpty() ? null : favoriteBackupMetadata(favorites);
+        String changesKey = backupChangesKey();
         recordTransferBusy = true;
         ExportProgress progress = new ExportProgress("正在导出…", snapshot.size() + favorites.size());
         worker.execute(() -> {
             try {
-                java.util.LinkedHashMap<String, File> folders = new java.util.LinkedHashMap<>();
-                for (ScanRecord record : snapshot) {
-                    if (!persistRecord(record)) throw new java.io.IOException("记录暂存失败，请重试");
-                    folders.put(record.id, record.folder);
-                }
+                java.util.LinkedHashMap<String, File> folders = prepareBackupRecords(snapshot);
+                JSONObject exported = materialsOnly ? null : BackupChanges.snapshot(folders, favorites, favoriteMetadata);
                 int favoriteCount;
                 try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
                     if (output == null) throw new java.io.IOException("无法写入所选位置");
@@ -3125,9 +3293,11 @@ public class MainActivity extends Activity {
                             folders, favorites, favoriteMetadata,
                             this::recordArchiveFiles, this::favoriteArchiveExtension, progress::itemWritten);
                 }
+                if (exported != null) exported.put("time", System.currentTimeMillis());
                 String report = materialsOnly ? "已导出 " + favoriteCount + " 个收藏素材"
                         : "导出成功：记录 " + snapshot.size() + " 条，收藏 " + favoriteCount + " 个";
                 runOnUiThread(() -> {
+                    if (exported != null) getPreferences(MODE_PRIVATE).edit().putString(changesKey, exported.toString()).apply();
                     if (finishBackupProgress(progress.dialog)) showBottomNotice(report);
                 });
             } catch (Exception error) {
@@ -4478,7 +4648,7 @@ public class MainActivity extends Activity {
                     }
                 }
                 inventory.get(1).add(new StorageItem(record.folder, record, cover,
-                        record.caption.isEmpty() ? record.link : record.caption, storageBytes(record.folder), false));
+                        record.title(record.link), storageBytes(record.folder), false));
             }
             File[] caches = getCacheDir().listFiles();
             if (caches != null) for (File file : caches) {
@@ -5074,7 +5244,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams wordsParams = new LinearLayout.LayoutParams(0, -2, 1);
         wordsParams.setMargins(dp(11), 0, dp(8), 0);
         row.addView(words, wordsParams);
-        String title = record.caption.isEmpty() ? record.link.replaceFirst("^https://", "") : record.caption;
+        String title = record.title(record.link.replaceFirst("^https://", ""));
         TextView name = homeLabel(title, 13, INK, 700);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -5292,7 +5462,8 @@ public class MainActivity extends Activity {
             if (recordsFromMy && recordsPlatformFilter >= 0 && recordPlatform(record) != recordsPlatformFilter) continue;
             String platform = record.kuaishou ? "快手" : isXhsLink(record.link) ? "小红书" : "抖音";
             String type = record.kuaishou || record.workMedia ? "作品正文 提取作品" : "评论扫描 扫描评论";
-            String searchable = (record.caption + " " + record.link + " " + record.mergedLinks + " " + platform + " " + type).toLowerCase(Locale.ROOT);
+            String searchable = (record.customTitle + " " + record.caption + " " + record.link + " "
+                    + record.mergedLinks + " " + platform + " " + type).toLowerCase(Locale.ROOT);
             if (java.util.Arrays.stream(query.split("\\s+")).allMatch(searchable::contains)) visibleRecords.add(record);
         }
         if (recordsFromMy) visibleRecords.sort((a, b) -> oldestRecordsFirst
@@ -5348,7 +5519,7 @@ public class MainActivity extends Activity {
             info.addView(heading, new LinearLayout.LayoutParams(-1, -2));
             String shortLink = record.link.replaceFirst("^https?://", "").replaceFirst("\\?.*$", "").replaceFirst("/$", "");
             if (shortLink.length() > 24) shortLink = shortLink.substring(0, 23) + "…";
-            TextView title = homeLabel(!record.caption.isEmpty() ? record.caption : shortLink, 14, INK, 750);
+            TextView title = homeLabel(record.title(shortLink), 14, INK, 750);
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
@@ -5421,6 +5592,20 @@ public class MainActivity extends Activity {
         panel.setOrientation(LinearLayout.VERTICAL);
         PopupWindow popup = recordPopup(panel, 186);
         panel.setPadding(dp(6), dp(6), dp(6), dp(6));
+        addRecordAction(panel, "修改标题", R.drawable.group_edit, INK, () -> {
+            popup.dismiss();
+            editRecordTitle("修改提取记录标题", record.customTitle, title -> worker.execute(() -> {
+                String previous = record.customTitle;
+                record.customTitle = title;
+                boolean saved = persistRecord(record);
+                if (!saved) record.customTitle = previous;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    refreshRecordList.run();
+                    showBottomNotice(saved ? "已保存记录标题" : "未能保存记录标题");
+                });
+            }), null);
+        });
         if (record.link.startsWith("http")) {
             addRecordAction(panel, "复制链接", R.drawable.extract_copy, INK, () -> {
                 popup.dismiss();
@@ -5535,6 +5720,7 @@ public class MainActivity extends Activity {
                     : "已打开本机暂存记录；重新扫描会生成新记录");
         }
         showReader();
+        if (!record.customTitle.isEmpty()) readerHeading.setText(record.customTitle);
         if (!record.mergedLinks.isEmpty()) {
             status.setText("合并记录 · " + record.mergedLinks.size() + " 个作品来源 · 点击查看");
             status.setOnClickListener(v -> {
@@ -6758,6 +6944,7 @@ public class MainActivity extends Activity {
                 record.kuaishou = "kuaishou".equals(data.optString("platform"));
                 record.workMedia = data.optBoolean("workMedia");
                 record.caption = data.optString("caption");
+                record.customTitle = data.optString("customTitle");
                 record.mergeBatch = data.optString("mergeBatch");
                 JSONArray mergedLinks = data.optJSONArray("mergedLinks");
                 for (int i = 0; mergedLinks != null && i < mergedLinks.length(); i++)
@@ -6858,6 +7045,13 @@ public class MainActivity extends Activity {
         if ((included == null || included.contains("legacy")) && oldFiles != null && oldFiles.length > 0) {
             ScanRecord old = new ScanRecord("legacy", "旧版提取结果（来源链接未知）", legacy.lastModified(), legacy);
             old.complete = true;
+            File manifest = new File(legacy, "manifest.json");
+            if (manifest.isFile()) {
+                try {
+                    JSONObject data = new JSONObject(new String(Files.readAllBytes(manifest.toPath()), StandardCharsets.UTF_8));
+                    old.customTitle = data.optString("customTitle");
+                } catch (Exception ignored) { }
+            }
             for (File file : oldFiles) {
                 if (!file.isFile()) continue;
                 String name = file.getName().toLowerCase(Locale.ROOT);
@@ -6885,6 +7079,7 @@ public class MainActivity extends Activity {
             }
             if (record.workMedia) data.put("workMedia", true);
             if (!record.caption.isEmpty()) data.put("caption", record.caption);
+            if (!record.customTitle.isEmpty()) data.put("customTitle", record.customTitle);
             if (record.kuaishou || record.workMedia) {
                 data.put("postTotal", record.postTotal);
                 JSONArray pending = new JSONArray();
@@ -7361,12 +7556,34 @@ public class MainActivity extends Activity {
 
     private void pickFavoriteMedia(String group) {
         if (importingFavoriteMedia || recordTransferBusy) return;
+        if (pendingFavoriteMedia != null) {
+            chooseImportedFavoriteGroup();
+            return;
+        }
         favoriteImportGroup = group == null ? "" : group;
         try { openLocalMediaPicker(IMPORT_FAVORITE_MEDIA); }
         catch (android.content.ActivityNotFoundException error) {
             favoriteImportGroup = null;
             showTopNotice("无法打开系统文件选择器");
         }
+    }
+
+    private void chooseImportedFavoriteGroup() {
+        ArrayList<Uri> files = pendingFavoriteMedia;
+        if (files == null || files.isEmpty()) {
+            clearFavoriteImportSelection();
+            return;
+        }
+        String selected = favoriteGroups.contains(favoriteImportGroup) ? favoriteImportGroup : "";
+        showFavoriteDestination(null, selected, files.size(), true, group -> {
+            clearFavoriteImportSelection();
+            importFavoriteMedia(group, files);
+        }, this::clearFavoriteImportSelection);
+    }
+
+    private void clearFavoriteImportSelection() {
+        favoriteImportGroup = null;
+        pendingFavoriteMedia = null;
     }
 
     private String displayedPhoneWorkLink() {
@@ -8770,6 +8987,7 @@ public class MainActivity extends Activity {
         Media item = sequence.get(index);
         try {
             boolean isVideo = item.mime.startsWith("video/");
+            boolean previewOnly = showingStorageCleanup || showingRecycleBin;
             LinearLayout panel = dialogPanel(0, false, "素材预览", null);
             panel.setPadding(dp(16), dp(16), dp(16), dp(16));
             boolean favorite = isFavorite(item);
@@ -8788,6 +9006,7 @@ public class MainActivity extends Activity {
             String size = android.text.format.Formatter.formatShortFileSize(this, item.file.length());
             Runnable start;
             Runnable stop;
+            View.OnClickListener capture;
             if (isVideo) {
                 info.setText(formatName + " · " + size);
                 PreviewVideoView video = new PreviewVideoView(this);
@@ -8803,7 +9022,8 @@ public class MainActivity extends Activity {
                     return true;
                 });
                 frame.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-                addFullscreenTarget(frame, "放大视频", () -> showFullscreenPreview(item, dialog, video, null));
+                capture = v -> captureVideoFrame((TextView) v, dialog, video, item, work);
+                addFullscreenTarget(frame, "放大视频", () -> showFullscreenPreview(item, dialog, video, null, work, !previewOnly));
                 start = video::start;
                 stop = video::stopPlayback;
             } else {
@@ -8817,7 +9037,8 @@ public class MainActivity extends Activity {
                 Animatable inlineAnimation = drawable instanceof Animatable ? (Animatable) drawable : null;
                 start = inlineAnimation == null ? null : inlineAnimation::start;
                 stop = inlineAnimation == null ? null : inlineAnimation::stop;
-                addFullscreenTarget(frame, "放大图片", () -> showFullscreenPreview(item, dialog, null, inlineAnimation));
+                capture = null;
+                addFullscreenTarget(frame, "放大图片", () -> showFullscreenPreview(item, dialog, null, inlineAnimation, null, false));
             }
             if (sequence.size() > 1) {
                 addPreviewNavigation(panel, index, sequence.size(), next -> {
@@ -8859,7 +9080,6 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(-1, -2);
             ap.topMargin = dp(12);
             panel.addView(actions, ap);
-            boolean previewOnly = showingStorageCleanup || showingRecycleBin;
             if (!previewOnly) {
                 addPreviewAction(actions, favorite ? "取消收藏" : "收藏",
                         favorite ? R.drawable.dialog_heart_filled : R.drawable.dialog_heart, false,
@@ -8873,6 +9093,7 @@ public class MainActivity extends Activity {
                                     group -> setFavorite(item, true, group, work), () -> preview(sequence, index)));
                         });
                 addPreviewAction(actions, "分享", R.drawable.dialog_share, false, v -> shareMedia(Collections.singletonList(item)));
+                if (capture != null) addPreviewAction(actions, "截帧", R.drawable.dialog_camera, false, capture);
             }
             addPreviewAction(actions, "关闭", R.drawable.dialog_close, false, v -> dismissCardDialog(dialog, null));
             if (!previewOnly) {
@@ -9010,7 +9231,7 @@ public class MainActivity extends Activity {
     }
 
     private void showFullscreenPreview(Media item, android.app.Dialog owner, PreviewVideoView inlineVideo,
-                                       Animatable inlineAnimation) {
+                                       Animatable inlineAnimation, ScanRecord work, boolean allowCapture) {
         if (!owner.isShowing() || fullscreenPreviewDialog != null) return;
         boolean video = inlineVideo != null;
         FullscreenPreviewDialog dialog = new FullscreenPreviewDialog(this);
@@ -9034,6 +9255,13 @@ public class MainActivity extends Activity {
         if (video) {
             PreviewVideoView enlarged = configureFullscreenVideo(dialog, owner, content, item, inlineVideo);
             page.addView(playbackSpeedControls(enlarged), 1, new LinearLayout.LayoutParams(-1, dp(44)));
+            if (allowCapture) {
+                TextView capture = homeLabel("截帧", 14, Color.WHITE, 650);
+                capture.setGravity(Gravity.CENTER);
+                capture.setOnClickListener(v -> captureVideoFrame(capture, dialog, enlarged, item, work));
+                pressFeedback(capture);
+                bar.addView(capture, new LinearLayout.LayoutParams(dp(64), -1));
+            }
         } else {
             try {
                 Drawable drawable = decodePreviewImage(item.file, 2160, null);
@@ -9241,6 +9469,141 @@ public class MainActivity extends Activity {
     private void finishFullscreenPreview(android.app.Dialog owner, Animatable inlineAnimation) {
         fullscreenPreviewDialog = null;
         if (inlineAnimation != null && owner.isShowing() && !isFinishing() && !isDestroyed()) inlineAnimation.start();
+    }
+
+    private void captureVideoFrame(TextView trigger, android.app.Dialog owner, PreviewVideoView video,
+                                   Media item, ScanRecord work) {
+        int duration = video.getDuration();
+        if (duration <= 0) {
+            showMessage(R.drawable.dialog_camera, "视频还在加载", "画面出现后即可截帧。");
+            return;
+        }
+        video.pause();
+        int position = Math.max(0, Math.min(video.getCurrentPosition(), duration - 1));
+        trigger.setEnabled(false);
+        worker.execute(() -> {
+            Bitmap frame = null;
+            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+            try {
+                retriever.setDataSource(item.file.getAbsolutePath());
+                frame = retriever.getFrameAtTime(position * 1000L, MediaMetadataRetriever.OPTION_CLOSEST);
+            } catch (Exception ignored) {
+            } finally {
+                try { retriever.release(); } catch (Exception ignored) { }
+            }
+            Bitmap result = frame;
+            runOnUiThread(() -> {
+                trigger.setEnabled(true);
+                if (!owner.isShowing() || !trigger.isAttachedToWindow() || isFinishing() || isDestroyed()) {
+                    if (result != null) result.recycle();
+                    return;
+                }
+                if (result == null) {
+                    showMessage(R.drawable.dialog_camera, "未能截取画面", "可以换一个播放位置后再试。");
+                    return;
+                }
+                showCapturedFrame(owner, item, work, result, position);
+            });
+        });
+    }
+
+    private void showCapturedFrame(android.app.Dialog owner, Media video, ScanRecord work, Bitmap frame, int position) {
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        if (privateDialogs.contains(owner)) watchPrivateDialog(dialog, true);
+        String time = String.format(Locale.ROOT, "%02d:%02d.%03d", position / 60000, position / 1000 % 60, position % 1000);
+        LinearLayout panel = dialogPanel(0, false, "视频截帧",
+                time + " · PNG · " + frame.getWidth() + " × " + frame.getHeight());
+        ImageView preview = new ImageView(this);
+        preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        preview.setBackground(shape(TRACK, 12));
+        preview.setClipToOutline(true);
+        preview.setImageBitmap(frame);
+        panel.addView(preview, new LinearLayout.LayoutParams(-1, dp(224)));
+        LinearLayout actions = new LinearLayout(this);
+        LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, -2);
+        actionParams.topMargin = dp(14);
+        panel.addView(actions, actionParams);
+        JSONObject source = favoriteSource(video);
+        String link = work != null && isFavoriteSourceLink(work.link) ? work.link
+                : source == null ? "" : source.optString("link");
+        String caption = work != null && link.equals(work.link) ? work.caption
+                : source == null ? "" : source.optString("caption");
+        addPreviewAction(actions, "收藏", R.drawable.dialog_heart_filled, false, v -> {
+            TextView button = (TextView) v;
+            button.setEnabled(false);
+            String group = favoriteAssignments.getOrDefault(video.hash, "");
+            showFavoriteDestination(null, group, 1, selected -> {
+                if (dialog.isShowing()) saveCapturedFrame(dialog, button, frame, position, selected, link, caption);
+            }, () -> button.setEnabled(true));
+        });
+        addPreviewAction(actions, "关闭", R.drawable.dialog_close, false, v -> dismissCardDialog(dialog, null));
+        addPreviewAction(actions, "保存图片", R.drawable.extract_download, true,
+                v -> saveCapturedFrame(dialog, (TextView) v, frame, position, null, "", ""));
+        showCardDialog(dialog, panel);
+    }
+
+    private void saveCapturedFrame(android.app.Dialog dialog, TextView button, Bitmap frame, int position,
+                                   String group, String link, String caption) {
+        button.setEnabled(false);
+        worker.execute(() -> {
+            Media added = null;
+            JSONObject origin = null;
+            String result;
+            File pending = null;
+            try {
+                if (group == null) {
+                    String filename = "视频截帧_" + System.currentTimeMillis() + "_" + position + "ms.png";
+                    writeDownload(filename, "image/png", SAVE_DIRECTORY, out -> writeFramePng(frame, out));
+                    result = "已保存";
+                } else {
+                    pending = File.createTempFile("frame-", ".png", getCacheDir());
+                    MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                    try (OutputStream out = new java.security.DigestOutputStream(Files.newOutputStream(pending.toPath()), digest)) {
+                        writeFramePng(frame, out);
+                    }
+                    StringBuilder hash = new StringBuilder();
+                    for (byte b : digest.digest()) hash.append(String.format(Locale.ROOT, "%02x", b & 255));
+                    Media capture = new Media(pending, hash.toString(), "image/png", "", "视频截帧", null, false);
+                    if (!isFavorite(capture)) {
+                        if (isFavoriteSourceLink(link)) origin = new JSONObject().put("link", link).put("caption", caption);
+                        copyMediaToFavorites(capture);
+                        added = new Media(favoriteFile(capture), capture.hash, capture.mime, "", capture.kind, null, false);
+                    }
+                    result = "已收藏";
+                }
+            } catch (Exception error) {
+                result = "";
+            } finally {
+                if (pending != null) pending.delete();
+            }
+            Media saved = added;
+            JSONObject savedSource = origin;
+            String status = result;
+            runOnUiThread(() -> {
+                if (saved != null) {
+                    if (assignFavoriteGroup(saved, group)) saveFavoriteGroups();
+                    if (savedSource != null) {
+                        try {
+                            favoriteSources.put(saved.hash, savedSource);
+                            saveFavoriteSources();
+                        } catch (org.json.JSONException ignored) { }
+                    }
+                    if (showingFavorites && favoriteScreen != null && favoriteScreen.loaded) {
+                        favoriteScreen.items.add(0, saved);
+                        favoriteScreen.render();
+                    }
+                }
+                if (!dialog.isShowing() || isFinishing() || isDestroyed()) return;
+                if (status.isEmpty()) {
+                    button.setEnabled(true);
+                    showMessage(R.drawable.dialog_camera, group == null ? "图片未保存" : "截帧未能收藏", "请检查存储空间后重试。");
+                } else button.setText(status);
+            });
+        });
+    }
+
+    private static void writeFramePng(Bitmap frame, OutputStream out) throws java.io.IOException {
+        if (!frame.compress(Bitmap.CompressFormat.PNG, 100, out)) throw new java.io.IOException("截帧图片编码失败");
     }
 
     private File favoriteFile(Media item) {
@@ -9834,11 +10197,17 @@ public class MainActivity extends Activity {
 
     private void showFavoriteDestination(String current, String selection, int count,
                                          java.util.function.Consumer<String> onConfirm, Runnable onCancel) {
+        showFavoriteDestination(current, selection, count, false, onConfirm, onCancel);
+    }
+
+    private void showFavoriteDestination(String current, String selection, int count, boolean importing,
+                                         java.util.function.Consumer<String> onConfirm, Runnable onCancel) {
         boolean moving = current != null;
         android.app.Dialog dialog = new android.app.Dialog(this);
-        String detail = moving ? "当前分组 · " + groupName(current)
+        String detail = importing ? "已选 " + count + " 项素材，将一起导入所选收藏夹。"
+                : moving ? "当前分组 · " + groupName(current)
                 : count == 1 ? "为这张素材选择一个收藏分组" : "为 " + count + " 个素材选择收藏分组";
-        LinearLayout panel = sheetPanel(moving ? "移到分组" : "收藏到分组", detail);
+        LinearLayout panel = sheetPanel(importing ? "导入到收藏夹" : moving ? "移到分组" : "收藏到分组", detail);
         ScrollView scroll = dialogScroll();
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(-1, -2);
@@ -9858,9 +10227,9 @@ public class MainActivity extends Activity {
         addGroup.setPadding(dp(4), 0, dp(4), 0);
         panel.addView(addGroup, new LinearLayout.LayoutParams(-1, dp(44)));
         addGroup.setOnClickListener(v -> dismissCardDialog(dialog, () ->
-                editGroupName(null, name -> showFavoriteDestination(current, name, count, onConfirm, onCancel),
-                        () -> showFavoriteDestination(current, selected[0], count, onConfirm, onCancel))));
-        dialogActions(dialog, panel, "取消", moving ? "确认移动" : "确认收藏", false, onCancel,
+                editGroupName(null, name -> showFavoriteDestination(current, name, count, importing, onConfirm, onCancel),
+                        () -> showFavoriteDestination(current, selected[0], count, importing, onConfirm, onCancel))));
+        dialogActions(dialog, panel, "取消", importing ? "确认导入" : moving ? "确认移动" : "确认收藏", false, onCancel,
                 () -> onConfirm.accept(selected[0]));
         LinearLayout buttons = (LinearLayout) panel.getChildAt(panel.getChildCount() - 1);
         Button confirm = (Button) buttons.getChildAt(1);
@@ -10465,6 +10834,7 @@ public class MainActivity extends Activity {
         private boolean loaded;
 
         private String screenTitle() {
+            if (savedKuaishou != null && !savedKuaishou.customTitle.isEmpty()) return savedKuaishou.customTitle;
             return kuaishou ? "快手提取" : wechat ? "微信表情导入" : "收藏";
         }
 
