@@ -1,0 +1,27 @@
+plugins { id 'com.android.application' }
+
+dependencies {
+    implementation 'androidx.core:core:1.13.0'
+    implementation 'androidx.annotation:annotation:1.8.1'
+    runtimeOnly 'androidx.profileinstaller:profileinstaller:1.3.1'
+}
+
+android {
+    namespace 'com.xiuyi.studio'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.xiuyi.studio'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets.main.assets.srcDir '../app/src/main/assets/fonts'
+}
